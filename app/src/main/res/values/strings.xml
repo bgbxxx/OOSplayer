@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OriginPlayer</string>
+    <string name="media_service_label">OriginPlayer Media Hub</string>
+    <string name="accessibility_service_label">OriginPlayer Blur &amp; Edge Trigger</string>
+    <string name="accessibility_service_description">Используется для захвата размытого фона оверлея и плавного отображения панели управления музыкой.</string>
+</resources>
