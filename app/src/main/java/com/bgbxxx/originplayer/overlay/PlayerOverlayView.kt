@@ -455,7 +455,7 @@ class PlayerOverlayView(
 
         SpringAnimation(cardContainer, DynamicAnimation.TRANSLATION_X, 0f).apply {
             spring.dampingRatio = SpringForce.DAMPING_RATIO_LOW_BOUNCY
-            spring.stiffness = SpringForce.STIFFNESS_MEDIUM_LOW
+            spring.stiffness = 420f
             addUpdateListener { _, _, _ -> syncBackdropToCard() }
             start()
         }

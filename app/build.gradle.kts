@@ -8,12 +8,32 @@ android {
     namespace = "com.bgbxxx.originplayer"
     compileSdk = 35
 
+    val gitSha = (project.findProperty("gitSha") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "local"
+
     defaultConfig {
         applicationId = "com.bgbxxx.originplayer"
         minSdk = 31
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0-alpha"
+
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField("String", "GITHUB_REPO", "\"bgbxxx/OOSplayer\"")
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val devKeystore = file("debug.keystore")
+            if (devKeystore.exists()) {
+                storeFile = devKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {

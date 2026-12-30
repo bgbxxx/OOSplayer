@@ -7,6 +7,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-debug:
     runs-on: ubuntu-latest
@@ -15,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 20
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -29,12 +32,81 @@ jobs:
           gradle-version: '8.10.2'
           cache-read-only: false
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Resolve build metadata
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n 1)
+          VERSION="${VERSION:-0.1.0-alpha}"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK
+      - name: Build Debug APK
+        run: gradle assembleDebug -PgitSha="${{ steps.meta.outputs.short_sha }}"
+
+      - name: Upload PR Debug Artifact
+        if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: OriginPlayer-debug-apk
+          name: OriginPlayer-pr-${{ steps.meta.outputs.short_sha }}
           path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
+          retention-days: 7
+
+      - name: Publish Rolling Release (GitHub Releases)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          RELEASE_TAG: latest
+        run: |
+          set -euo pipefail
+
+          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          VERSIONED_APK="OriginPlayer-${VERSION}-${SHORT_SHA}.apk"
+          LATEST_APK="OriginPlayer_latest.apk"
+
+          cp "$APK_SRC" "$VERSIONED_APK"
+          cp "$APK_SRC" "$LATEST_APK"
+
+          # Move rolling tag to current commit
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$RELEASE_TAG"
+
+          # Build concise changelog + machine-readable SHA marker for in-app updater
+          {
+            echo "build_sha: $SHORT_SHA"
+            echo ""
+            echo "### Изменения"
+            git log -n 8 --pretty=format:'- %s (`%h`)'
+            echo ""
+          } > release_notes.md
+
+          TITLE="OriginPlayer v${VERSION} (${SHORT_SHA})"
+
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              "$VERSIONED_APK" \
+              "$LATEST_APK" \
+              --prerelease \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --target "$GITHUB_SHA"
+          else
+            # Remove stale .apk assets before uploading fresh ones
+            OLD_ASSETS=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' || true)
+            for asset in $OLD_ASSETS; do
+              if [[ "$asset" == *.apk && "$asset" != "$VERSIONED_APK" && "$asset" != "$LATEST_APK" ]]; then
+                gh release delete-asset "$RELEASE_TAG" "$asset" -y || true
+              fi
+            done
+
+            gh release upload "$RELEASE_TAG" "$VERSIONED_APK" "$LATEST_APK" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --prerelease \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --target "$GITHUB_SHA"
+          fi
