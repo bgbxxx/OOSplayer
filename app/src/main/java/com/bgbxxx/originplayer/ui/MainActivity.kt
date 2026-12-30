@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -71,6 +73,8 @@ import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
+import com.bgbxxx.originplayer.overlay.OverlayPreviewBus
+import com.bgbxxx.originplayer.overlay.PlayerOverlayGeometry
 import com.bgbxxx.originplayer.service.EdgeAccessibilityService
 import com.bgbxxx.originplayer.theme.ColorSourceMode
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
@@ -129,18 +133,24 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val sessions by MediaHubService.sessions.collectAsState()
     val selectedPkg by MediaHubService.selectedPackage.collectAsState()
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsState()
+    val previewState by OverlayPreviewBus.state.collectAsState()
 
     var permissions by remember { mutableStateOf(readPermissionState(context)) }
 
     DisposableEffect(lifecycleOwner, a11yRunning) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                permissions = readPermissionState(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> permissions = readPermissionState(context)
+                Lifecycle.Event.ON_STOP -> OverlayPreviewBus.clearAllPreviews()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         permissions = readPermissionState(context)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            OverlayPreviewBus.clearAllPreviews()
+        }
     }
 
     val activeSession = sessions.firstOrNull { it.packageName == selectedPkg } ?: sessions.firstOrNull()
@@ -251,11 +261,39 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         accent = accent,
                         onAccent = onAccent,
                         cardBg = cardBg,
-                        onScaleChange = { v -> prefs.update { it.copy(scaleFactor = v) } },
+                        a11yRunning = a11yRunning,
+                        gestureZonePreviewPinned = previewState.gestureZonePinned,
+                        windowSizePreviewPinned = previewState.windowSizePinned,
+                        onScaleChange = { v ->
+                            prefs.update { it.copy(scaleFactor = v) }
+                            OverlayPreviewBus.pulseWindowSize()
+                        },
                         onLandscapeToggle = { enabled -> prefs.update { it.copy(allowLandscape = enabled) } },
                         onEdgeGlowToggle = { enabled -> prefs.update { it.copy(edgeGlowEnabled = enabled) } },
-                        onTriggerHeightChange = { dp -> prefs.update { it.copy(triggerHeightDp = dp) } },
-                        onTriggerOffsetChange = { dp -> prefs.update { it.copy(triggerBottomOffsetDp = dp) } }
+                        onShowEdgeIndicatorToggle = { enabled ->
+                            prefs.update { it.copy(showEdgeIndicator = enabled) }
+                        },
+                        onTriggerWidthChange = { dp ->
+                            prefs.update { it.copy(triggerWidthDp = dp) }
+                            OverlayPreviewBus.pulseGestureZone()
+                        },
+                        onTriggerHeightChange = { dp ->
+                            prefs.update { it.copy(triggerHeightDp = dp) }
+                            OverlayPreviewBus.pulseGestureZone()
+                        },
+                        onTriggerOffsetChange = { dp ->
+                            prefs.update { it.copy(triggerBottomOffsetDp = dp) }
+                            OverlayPreviewBus.pulseGestureZone()
+                        },
+                        onGestureZonePreviewToggle = { pinned ->
+                            OverlayPreviewBus.setGestureZonePinned(pinned)
+                        },
+                        onWindowSizePreviewToggle = { pinned ->
+                            OverlayPreviewBus.setWindowSizePinned(pinned)
+                        },
+                        onTestOverlayClick = {
+                            OverlayPreviewBus.requestOpenPlayerOverlay()
+                        }
                     )
                 }
 
@@ -548,12 +586,23 @@ private fun LayoutSettingsCard(
     accent: Color,
     onAccent: Color,
     cardBg: Color,
+    a11yRunning: Boolean,
+    gestureZonePreviewPinned: Boolean,
+    windowSizePreviewPinned: Boolean,
     onScaleChange: (Float) -> Unit,
     onLandscapeToggle: (Boolean) -> Unit,
     onEdgeGlowToggle: (Boolean) -> Unit,
+    onShowEdgeIndicatorToggle: (Boolean) -> Unit,
+    onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
-    onTriggerOffsetChange: (Int) -> Unit
+    onTriggerOffsetChange: (Int) -> Unit,
+    onGestureZonePreviewToggle: (Boolean) -> Unit,
+    onWindowSizePreviewToggle: (Boolean) -> Unit,
+    onTestOverlayClick: () -> Unit
 ) {
+    val portraitW = (PlayerOverlayGeometry.PORTRAIT_BASE_WIDTH_DP * settings.scaleFactor).roundToInt()
+    val portraitH = (PlayerOverlayGeometry.PORTRAIT_BASE_HEIGHT_DP * settings.scaleFactor).roundToInt()
+
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = cardBg,
@@ -564,14 +613,68 @@ private fun LayoutSettingsCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Размер и поведение",
+                text = "Размер окна и зона жеста",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
 
+            if (!a11yRunning) {
+                Text(
+                    text = "Включи «Спец. возможности (Blur & Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = accent
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Предпросмотр области жеста", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Подсветить зону блокировки жеста «Назад» у правого края",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = gestureZonePreviewPinned,
+                    onCheckedChange = onGestureZonePreviewToggle,
+                    enabled = a11yRunning,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accent
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Предпросмотр размеров окна", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Показать реальные границы окна и зону размытия поверх экрана",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = windowSizePreviewPinned,
+                    onCheckedChange = onWindowSizePreviewToggle,
+                    enabled = a11yRunning,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accent
+                    )
+                )
+            }
+
             Column {
                 Text(
-                    text = "Масштаб плеера: ${(settings.scaleFactor * 100).roundToInt()}%",
+                    text = "Масштаб плеера: ${(settings.scaleFactor * 100).roundToInt()}% (${portraitW}×${portraitH} dp)",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
@@ -584,8 +687,26 @@ private fun LayoutSettingsCard(
 
             Column {
                 Text(
+                    text = "Ширина зоны свайпа: ${settings.triggerWidthDp} dp",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = settings.triggerWidthDp.toFloat(),
+                    onValueChange = { onTriggerWidthChange(it.roundToInt()) },
+                    valueRange = 12f..40f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            Column {
+                Text(
                     text = "Высота зоны свайпа: ${settings.triggerHeightDp} dp",
                     style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "Системный жест «Назад» блокируется внутри зоны (лимит Android — 200 dp)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
                     value = settings.triggerHeightDp.toFloat(),
@@ -605,6 +726,28 @@ private fun LayoutSettingsCard(
                     onValueChange = { onTriggerOffsetChange(it.roundToInt()) },
                     valueRange = 24f..320f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Тонкий индикатор у края", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Едва заметная полоска, чтобы помнить где свайпать",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.showEdgeIndicator,
+                    onCheckedChange = onShowEdgeIndicatorToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accent
+                    )
                 )
             }
 
@@ -649,6 +792,22 @@ private fun LayoutSettingsCard(
                         checkedThumbColor = onAccent,
                         checkedTrackColor = accent
                     )
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onTestOverlayClick,
+                enabled = a11yRunning,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = accent,
+                    contentColor = onAccent
+                )
+            ) {
+                Text(
+                    text = "Тест шторки с прогрессивным размытием",
+                    fontWeight = FontWeight.Bold
                 )
             }
         }

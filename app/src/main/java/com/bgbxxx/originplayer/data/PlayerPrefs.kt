@@ -18,7 +18,8 @@ data class PlayerSettings(
     val edgeGlowEnabled: Boolean = true,
     val triggerWidthDp: Int = 22,
     val triggerHeightDp: Int = 140,
-    val triggerBottomOffsetDp: Int = 96
+    val triggerBottomOffsetDp: Int = 96,
+    val showEdgeIndicator: Boolean = false
 ) {
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
         accentArgb = customAccentArgb,
@@ -57,7 +58,8 @@ class PlayerPrefs(context: Context) {
             edgeGlowEnabled = prefs.getBoolean(KEY_EDGE_GLOW, true),
             triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 22).coerceIn(12, 40),
             triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140).coerceIn(72, 200),
-            triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320)
+            triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320),
+            showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false)
         )
     }
 
@@ -74,6 +76,7 @@ class PlayerPrefs(context: Context) {
             .putInt(KEY_TRIGGER_WIDTH, updated.triggerWidthDp)
             .putInt(KEY_TRIGGER_HEIGHT, updated.triggerHeightDp)
             .putInt(KEY_TRIGGER_OFFSET, updated.triggerBottomOffsetDp)
+            .putBoolean(KEY_SHOW_EDGE_INDICATOR, updated.showEdgeIndicator)
             .apply()
         _settings.value = updated
     }
@@ -90,5 +93,6 @@ class PlayerPrefs(context: Context) {
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
+        private const val KEY_SHOW_EDGE_INDICATOR = "show_edge_indicator"
     }
 }

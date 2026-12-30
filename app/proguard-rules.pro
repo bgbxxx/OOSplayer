@@ -9,3 +9,6 @@
     public <init>(android.content.Context);
     public <init>(android.content.Context, android.util.AttributeSet);
 }
+-keep class com.bgbxxx.originplayer.overlay.EdgeTriggerView { *; }
+-keep class com.bgbxxx.originplayer.overlay.WindowSizePreviewView { *; }
+-keep class com.bgbxxx.originplayer.overlay.PlayerOverlayView { *; }

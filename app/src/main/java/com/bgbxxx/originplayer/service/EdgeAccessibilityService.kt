@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import com.bgbxxx.originplayer.blur.ScreenBlurCapture
+import com.bgbxxx.originplayer.data.PlayerPrefs
+import com.bgbxxx.originplayer.overlay.OverlayWindowManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +22,7 @@ import java.lang.ref.WeakReference
 class EdgeAccessibilityService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var overlayManager: OverlayWindowManager? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -27,11 +30,15 @@ class EdgeAccessibilityService : AccessibilityService() {
         _isRunning.value = true
         _isLandscape.value =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        overlayManager?.stop()
+        overlayManager = OverlayWindowManager(this, PlayerPrefs(this)).also { it.start() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         _isLandscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        overlayManager?.onConfigurationChanged()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -45,6 +52,8 @@ class EdgeAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        overlayManager?.stop()
+        overlayManager = null
         _isRunning.value = false
         if (instanceRef?.get() === this) instanceRef = null
         scope.cancel()
