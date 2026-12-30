@@ -11,6 +11,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
@@ -68,9 +69,14 @@ class PlayerOverlayView(
 
     private var dragStartX = 0f
     private var dragStartY = 0f
+    private var startedInsideCard = false
     private var draggingCard = false
+    private var velocityTracker: VelocityTracker? = null
 
-    private val touchSlopPx = dp(10f)
+    private val touchSlopPx = dp(8f)
+    private val tapDismissSlopPx = dp(22f)
+    private val dismissVelocityPxPerSec = dp(340f)
+    private val dismissMinDragPx = dp(44f)
 
     init {
         isClickable = true
@@ -93,9 +99,124 @@ class PlayerOverlayView(
         // 3. MD3E player card
         buildCardHierarchy()
         addView(cardContainer)
+    }
 
-        // Tap outside card dismisses smoothly
-        setOnClickListener { dismissAnimated() }
+    override fun onDetachedFromWindow() {
+        recycleVelocityTracker()
+        super.onDetachedFromWindow()
+    }
+
+    private fun isPointInsideCard(rawX: Float, rawY: Float): Boolean {
+        val loc = IntArray(2)
+        cardContainer.getLocationOnScreen(loc)
+        val l = loc[0].toFloat()
+        val t = loc[1].toFloat()
+        return rawX >= l && rawX <= l + cardContainer.width &&
+            rawY >= t && rawY <= t + cardContainer.height
+    }
+
+    private fun ensureVelocityTracker(): VelocityTracker {
+        return velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (isDismissing) return true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragStartX = event.rawX
+                dragStartY = event.rawY
+                startedInsideCard = isPointInsideCard(event.rawX, event.rawY)
+                draggingCard = false
+                recycleVelocityTracker()
+                ensureVelocityTracker().addMovement(event)
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                ensureVelocityTracker().addMovement(event)
+                val dx = event.rawX - dragStartX
+                val dy = abs(event.rawY - dragStartY)
+                if (dx > touchSlopPx && dx > dy * 0.85f) {
+                    draggingCard = true
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!draggingCard) {
+                    recycleVelocityTracker()
+                }
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isDismissing) return true
+        ensureVelocityTracker().addMovement(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragStartX = event.rawX
+                dragStartY = event.rawY
+                startedInsideCard = isPointInsideCard(event.rawX, event.rawY)
+                draggingCard = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - dragStartX
+                val dy = abs(event.rawY - dragStartY)
+                if (!draggingCard && dx > touchSlopPx && dx > dy * 0.85f) {
+                    draggingCard = true
+                }
+                if (draggingCard) {
+                    val tx = dx.coerceAtLeast(0f)
+                    cardContainer.translationX = tx
+                    val fadeRange = max(width * 0.65f, dp(180f))
+                    alpha = (1f - (tx / fadeRange) * 0.65f).coerceIn(0.35f, 1f)
+                    syncBackdropToCard()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val vt = velocityTracker
+                vt?.computeCurrentVelocity(1000)
+                val vx = vt?.xVelocity ?: 0f
+                recycleVelocityTracker()
+
+                if (draggingCard) {
+                    draggingCard = false
+                    val tx = cardContainer.translationX
+                    val shouldDismiss = tx > cardContainer.width * 0.18f ||
+                        tx > dismissMinDragPx ||
+                        (vx > dismissVelocityPxPerSec && tx > dp(12f))
+                    if (shouldDismiss) {
+                        dismissAnimated()
+                    } else {
+                        animateCardToRest()
+                    }
+                } else if (!startedInsideCard) {
+                    val dx = abs(event.rawX - dragStartX)
+                    val dy = abs(event.rawY - dragStartY)
+                    if (dx <= tapDismissSlopPx && dy <= tapDismissSlopPx) {
+                        dismissAnimated()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                recycleVelocityTracker()
+                if (draggingCard) {
+                    draggingCard = false
+                    animateCardToRest()
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -217,44 +338,7 @@ class PlayerOverlayView(
             )
         )
 
-        // Swipe right on card dismisses
-        cardContainer.setOnTouchListener { _, event -> handleCardDrag(event) }
-    }
-
-    private fun handleCardDrag(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                dragStartX = event.rawX
-                dragStartY = event.rawY
-                draggingCard = false
-                return false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = event.rawX - dragStartX
-                val dy = abs(event.rawY - dragStartY)
-                if (!draggingCard && dx > touchSlopPx && dx > dy * 1.2f) {
-                    draggingCard = true
-                }
-                if (draggingCard) {
-                    val tx = dx.coerceAtLeast(0f)
-                    cardContainer.translationX = tx
-                    syncBackdropToCard()
-                    return true
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (draggingCard) {
-                    draggingCard = false
-                    if (cardContainer.translationX > cardContainer.width * 0.28f) {
-                        dismissAnimated()
-                    } else {
-                        animateCardToRest()
-                    }
-                    return true
-                }
-            }
-        }
-        return false
+        // Swipe-right dismissal is intercepted at root PlayerOverlayView
     }
 
     fun setBlurredBackground(bitmap: Bitmap?) {
@@ -462,6 +546,7 @@ class PlayerOverlayView(
     }
 
     private fun animateCardToRest() {
+        animate().alpha(1f).setDuration(120L).start()
         SpringAnimation(cardContainer, DynamicAnimation.TRANSLATION_X, 0f).apply {
             spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
             spring.stiffness = SpringForce.STIFFNESS_MEDIUM
@@ -473,15 +558,17 @@ class PlayerOverlayView(
     fun dismissAnimated() {
         if (isDismissing) return
         isDismissing = true
-        val targetX = dp(160f)
+        val targetX = max(cardContainer.width.toFloat(), dp(180f))
+        cardContainer.animate().cancel()
+        animate().cancel()
         cardContainer.animate()
             .translationX(targetX)
-            .setDuration(160L)
+            .setDuration(140L)
             .setUpdateListener { syncBackdropToCard() }
             .start()
         animate()
             .alpha(0f)
-            .setDuration(160L)
+            .setDuration(140L)
             .withEndAction { onDismissRequested() }
             .start()
     }
@@ -489,11 +576,15 @@ class PlayerOverlayView(
     private fun syncBackdropToCard() {
         val spec = currentSpec ?: return
         val tx = cardContainer.translationX
+        val viewW = if (width > 0) width.toFloat() else spec.blurZoneRect.right
+        val viewH = if (height > 0) height.toFloat() else spec.blurZoneRect.bottom
+        val blurRight = if (spec.openRight) spec.cardRect.right + tx else viewW
+        val blurBottom = if (spec.openBottom) spec.cardRect.bottom else viewH
         backdropView.updateContentZone(
             left = spec.cardRect.left + tx,
             top = spec.cardRect.top,
-            right = spec.cardRect.right + tx,
-            bottom = spec.cardRect.bottom,
+            right = blurRight,
+            bottom = blurBottom,
             openLeft = spec.openLeft,
             openTop = spec.openTop,
             openRight = spec.openRight,

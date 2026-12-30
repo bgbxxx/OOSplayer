@@ -19,7 +19,8 @@ data class PlayerSettings(
     val triggerWidthDp: Int = 22,
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
-    val showEdgeIndicator: Boolean = false
+    val showEdgeIndicator: Boolean = false,
+    val hideOnKeyboard: Boolean = true
 ) {
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
         accentArgb = customAccentArgb,
@@ -59,7 +60,8 @@ class PlayerPrefs(context: Context) {
             triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 22).coerceIn(12, 40),
             triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140).coerceIn(72, 200),
             triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320),
-            showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false)
+            showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false),
+            hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true)
         )
     }
 
@@ -77,6 +79,7 @@ class PlayerPrefs(context: Context) {
             .putInt(KEY_TRIGGER_HEIGHT, updated.triggerHeightDp)
             .putInt(KEY_TRIGGER_OFFSET, updated.triggerBottomOffsetDp)
             .putBoolean(KEY_SHOW_EDGE_INDICATOR, updated.showEdgeIndicator)
+            .putBoolean(KEY_HIDE_ON_KEYBOARD, updated.hideOnKeyboard)
             .apply()
         _settings.value = updated
     }
@@ -94,5 +97,6 @@ class PlayerPrefs(context: Context) {
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
         private const val KEY_SHOW_EDGE_INDICATOR = "show_edge_indicator"
+        private const val KEY_HIDE_ON_KEYBOARD = "hide_on_keyboard"
     }
 }

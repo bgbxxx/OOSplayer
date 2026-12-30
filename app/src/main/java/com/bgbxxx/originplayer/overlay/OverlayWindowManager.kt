@@ -44,25 +44,32 @@ class OverlayWindowManager(
     private var lastSessions: List<MediaSessionSnapshot> = emptyList()
     private var lastSelectedPkg: String? = null
     private var lastLandscape: Boolean = EdgeAccessibilityService.isLandscape.value
+    private var lastKeyboardVisible: Boolean = EdgeAccessibilityService.isKeyboardVisible.value
     private var lastPreview: OverlayPreviewState = OverlayPreviewBus.state.value
 
     private val refreshPreviewRunnable = Runnable { applyAllOverlays() }
 
     fun start() {
         scope.launch {
+            val envFlow = combine(
+                EdgeAccessibilityService.isLandscape,
+                EdgeAccessibilityService.isKeyboardVisible
+            ) { landscape, keyboard -> landscape to keyboard }
+
             combine(
                 prefs.settings,
                 MediaHubService.sessions,
                 MediaHubService.selectedPackage,
-                EdgeAccessibilityService.isLandscape,
+                envFlow,
                 OverlayPreviewBus.state
-            ) { settings, sessions, selectedPkg, isLandscape, preview ->
-                StateBundle(settings, sessions, selectedPkg, isLandscape, preview)
+            ) { settings, sessions, selectedPkg, env, preview ->
+                StateBundle(settings, sessions, selectedPkg, env.first, env.second, preview)
             }.collect { bundle ->
                 lastSettings = bundle.settings
                 lastSessions = bundle.sessions
                 lastSelectedPkg = bundle.selectedPkg
                 lastLandscape = bundle.isLandscape
+                lastKeyboardVisible = bundle.isKeyboardVisible
                 lastPreview = bundle.preview
 
                 if (bundle.preview.openPlayerSeq != lastOpenSeq) {
@@ -101,11 +108,12 @@ class OverlayWindowManager(
 
         val playerOpen = playerOverlayView != null
         val allowedInOrientation = !lastLandscape || lastSettings.allowLandscape
+        val blockedByKeyboard = lastSettings.hideOnKeyboard && lastKeyboardVisible
 
         // 1. Edge trigger strip (blocks system Back gesture inside this region)
         val gestureHighlight = lastPreview.gestureZonePinned ||
             lastPreview.gestureZonePulseUntilMs > now
-        if (!playerOpen && (allowedInOrientation || gestureHighlight)) {
+        if (!playerOpen && ((!blockedByKeyboard && allowedInOrientation) || gestureHighlight)) {
             ensureEdgeTriggerAttached(palette.accentArgb, gestureHighlight)
         } else {
             removeEdgeTrigger()
@@ -239,6 +247,7 @@ class OverlayWindowManager(
     private fun openPlayerOverlay() {
         if (playerOverlayView != null) return
         if (lastLandscape && !lastSettings.allowLandscape) return
+        if (lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
         // Hide trigger & preview overlays cleanly before taking screenshot
         removeSizePreview()
@@ -301,6 +310,7 @@ class OverlayWindowManager(
         val sessions: List<MediaSessionSnapshot>,
         val selectedPkg: String?,
         val isLandscape: Boolean,
+        val isKeyboardVisible: Boolean,
         val preview: OverlayPreviewState
     )
 }

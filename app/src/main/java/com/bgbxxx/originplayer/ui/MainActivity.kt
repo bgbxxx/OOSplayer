@@ -112,7 +112,6 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class PermissionState(
-    val overlayGranted: Boolean,
     val notificationAccessGranted: Boolean,
     val accessibilityGranted: Boolean,
     val batteryUnrestricted: Boolean
@@ -130,7 +129,6 @@ private fun readPermissionState(context: Context): PermissionState {
     ).orEmpty()
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     return PermissionState(
-        overlayGranted = Settings.canDrawOverlays(context),
         notificationAccessGranted = listeners.contains(pkg),
         accessibilityGranted = EdgeAccessibilityService.isRunning.value || accessibility.contains(pkg),
         batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(pkg) == true
@@ -301,14 +299,6 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         state = permissions,
                         accent = accent,
                         cardBg = cardBg,
-                        onRequestOverlay = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                            )
-                        },
                         onRequestNotification = {
                             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         },
@@ -316,13 +306,20 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
                         onRequestBattery = {
-                            runCatching {
+                            val opened = runCatching {
                                 context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                 )
+                            }.isSuccess
+                            if (!opened) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
                             }
                         }
                     )
@@ -357,6 +354,9 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onEdgeGlowToggle = { enabled -> prefs.update { it.copy(edgeGlowEnabled = enabled) } },
                         onShowEdgeIndicatorToggle = { enabled ->
                             prefs.update { it.copy(showEdgeIndicator = enabled) }
+                        },
+                        onHideOnKeyboardToggle = { enabled ->
+                            prefs.update { it.copy(hideOnKeyboard = enabled) }
                         },
                         onTriggerWidthChange = { dp ->
                             prefs.update { it.copy(triggerWidthDp = dp) }
@@ -669,7 +669,6 @@ private fun PermissionsSection(
     state: PermissionState,
     accent: Color,
     cardBg: Color,
-    onRequestOverlay: () -> Unit,
     onRequestNotification: () -> Unit,
     onRequestAccessibility: () -> Unit,
     onRequestBattery: () -> Unit
@@ -697,17 +696,10 @@ private fun PermissionsSection(
             )
             PermissionRow(
                 title = "Спец. возможности (Blur & Edge)",
-                subtitle = "Снимок фона для прогрессивного размытия",
+                subtitle = "Снимок фона, зона свайпа и отслеживание клавиатуры",
                 granted = state.accessibilityGranted,
                 accent = accent,
                 onClick = onRequestAccessibility
-            )
-            PermissionRow(
-                title = "Поверх других окон",
-                subtitle = "Зона свайпа у правого края экрана",
-                granted = state.overlayGranted,
-                accent = accent,
-                onClick = onRequestOverlay
             )
             PermissionRow(
                 title = "Фоновая работа (OriginOS)",
@@ -880,6 +872,7 @@ private fun LayoutSettingsCard(
     onLandscapeToggle: (Boolean) -> Unit,
     onEdgeGlowToggle: (Boolean) -> Unit,
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
+    onHideOnKeyboardToggle: (Boolean) -> Unit,
     onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
     onTriggerOffsetChange: (Int) -> Unit,
@@ -1031,6 +1024,28 @@ private fun LayoutSettingsCard(
                 Switch(
                     checked = settings.showEdgeIndicator,
                     onCheckedChange = onShowEdgeIndicatorToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accent
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Скрывать при клавиатуре", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Прятать полоску жеста и не открывать плеер при открытой клавиатуре",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.hideOnKeyboard,
+                    onCheckedChange = onHideOnKeyboardToggle,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = onAccent,
                         checkedTrackColor = accent

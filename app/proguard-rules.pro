@@ -12,3 +12,4 @@
 -keep class com.bgbxxx.originplayer.overlay.EdgeTriggerView { *; }
 -keep class com.bgbxxx.originplayer.overlay.WindowSizePreviewView { *; }
 -keep class com.bgbxxx.originplayer.overlay.PlayerOverlayView { *; }
+-keep enum com.bgbxxx.originplayer.theme.ColorSourceMode { *; }

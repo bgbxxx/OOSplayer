@@ -34,12 +34,22 @@ android {
                 keyPassword = "android"
             }
         }
+        create("release") {
+            val relKeystore = file("originplayer-release.jks")
+            if (relKeystore.exists()) {
+                storeFile = relKeystore
+                storePassword = "originplayer_release_key"
+                keyAlias = "originplayer"
+                keyPassword = "originplayer_release_key"
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

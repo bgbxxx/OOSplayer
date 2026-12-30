@@ -3,8 +3,10 @@ package com.bgbxxx.originplayer.service
 import android.accessibilityservice.AccessibilityService
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import com.bgbxxx.originplayer.blur.ScreenBlurCapture
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.overlay.OverlayWindowManager
@@ -23,6 +25,7 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var overlayManager: OverlayWindowManager? = null
+    private val imeBoundsRect = Rect()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -30,6 +33,7 @@ class EdgeAccessibilityService : AccessibilityService() {
         _isRunning.value = true
         _isLandscape.value =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        refreshKeyboardVisibility()
 
         overlayManager?.stop()
         overlayManager = OverlayWindowManager(this, PlayerPrefs(this)).also { it.start() }
@@ -38,14 +42,34 @@ class EdgeAccessibilityService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         _isLandscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        refreshKeyboardVisibility()
         overlayManager?.onConfigurationChanged()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            event.packageName?.toString()?.let { pkg ->
-                _foregroundPackage.value = pkg
+        when (event?.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                event.packageName?.toString()?.let { pkg ->
+                    _foregroundPackage.value = pkg
+                }
+                refreshKeyboardVisibility()
             }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                refreshKeyboardVisibility()
+            }
+        }
+    }
+
+    private fun refreshKeyboardVisibility() {
+        val visible = runCatching {
+            windows.any { win ->
+                if (win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@any false
+                win.getBoundsInScreen(imeBoundsRect)
+                imeBoundsRect.width() > 0 && imeBoundsRect.height() > 0
+            }
+        }.getOrDefault(false)
+        if (_isKeyboardVisible.value != visible) {
+            _isKeyboardVisible.value = visible
         }
     }
 
@@ -55,6 +79,7 @@ class EdgeAccessibilityService : AccessibilityService() {
         overlayManager?.stop()
         overlayManager = null
         _isRunning.value = false
+        _isKeyboardVisible.value = false
         if (instanceRef?.get() === this) instanceRef = null
         scope.cancel()
         super.onDestroy()
@@ -110,6 +135,9 @@ class EdgeAccessibilityService : AccessibilityService() {
 
         private val _isLandscape = MutableStateFlow(false)
         val isLandscape: StateFlow<Boolean> = _isLandscape.asStateFlow()
+
+        private val _isKeyboardVisible = MutableStateFlow(false)
+        val isKeyboardVisible: StateFlow<Boolean> = _isKeyboardVisible.asStateFlow()
 
         private val _foregroundPackage = MutableStateFlow<String?>(null)
         val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()

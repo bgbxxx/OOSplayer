@@ -41,15 +41,15 @@ jobs:
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Build Debug APK
-        run: gradle assembleDebug -PgitSha="${{ steps.meta.outputs.short_sha }}"
+      - name: Build Release APK (R8 minified)
+        run: gradle assembleRelease -PgitSha="${{ steps.meta.outputs.short_sha }}"
 
-      - name: Upload PR Debug Artifact
+      - name: Upload PR Release Artifact
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: OriginPlayer-pr-${{ steps.meta.outputs.short_sha }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           retention-days: 7
 
       - name: Publish Rolling Release (GitHub Releases)
@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
           VERSIONED_APK="OriginPlayer-${VERSION}-${SHORT_SHA}.apk"
           LATEST_APK="OriginPlayer_latest.apk"
 

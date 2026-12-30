@@ -92,10 +92,10 @@ object PlayerOverlayGeometry {
         val featherTopPx = (if (isFullWidth) FEATHER_TOP_FULL_DP else FEATHER_TOP_COL_DP) * safeDensity
         val featherBottomPx = FEATHER_BOTTOM_DP * safeDensity
 
-        val zLeft = if (openLeft) floor(leftPx - featherSidePx).coerceAtLeast(0f) else floor(leftPx)
-        val zTop = if (openTop) floor(topPx - featherTopPx).coerceAtLeast(0f) else floor(topPx)
-        val zRight = if (openRight) ceil(rightPx + featherSidePx).coerceAtMost(screenW) else ceil(rightPx)
-        val zBottom = if (openBottom) ceil(bottomPx + featherBottomPx).coerceAtMost(screenH) else ceil(bottomPx)
+        val zLeft = if (openLeft) floor(leftPx - featherSidePx).coerceAtLeast(0f) else 0f
+        val zTop = if (openTop) floor(topPx - featherTopPx).coerceAtLeast(0f) else 0f
+        val zRight = if (openRight) ceil(rightPx + featherSidePx).coerceAtMost(screenW) else screenW
+        val zBottom = if (openBottom) ceil(bottomPx + featherBottomPx).coerceAtMost(screenH) else screenH
 
         return OverlayLayoutSpec(
             cardRect = RectF(leftPx, topPx, rightPx, bottomPx),

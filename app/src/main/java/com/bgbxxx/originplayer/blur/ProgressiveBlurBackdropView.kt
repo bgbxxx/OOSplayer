@@ -104,14 +104,17 @@ class ProgressiveBlurBackdropView @JvmOverloads constructor(
     }
 
     private fun rebuildZoneAndShaders() {
-        if (width == 0 || height == 0 || colRight <= colLeft || colBottom <= colTop) return
+        if (width == 0 || height == 0 || colRight <= colLeft || colBottom <= colTop) {
+            zoneRect.setEmpty()
+            return
+        }
 
         val featherTop = if (isFullWidth) featherTopFullPx else featherTopColPx
 
-        val zLeft = if (openLeft) floor(colLeft - featherSidePx).coerceAtLeast(0f) else floor(colLeft)
-        val zTop = if (openTop) floor(colTop - featherTop).coerceAtLeast(0f) else floor(colTop)
-        val zRight = if (openRight) ceil(colRight + featherSidePx).coerceAtMost(width.toFloat()) else ceil(colRight)
-        val zBottom = if (openBottom) ceil(colBottom + featherBottomPx).coerceAtMost(height.toFloat()) else ceil(colBottom)
+        val zLeft = if (openLeft) floor(colLeft - featherSidePx).coerceAtLeast(0f) else floor(colLeft).coerceAtLeast(0f)
+        val zTop = if (openTop) floor(colTop - featherTop).coerceAtLeast(0f) else floor(colTop).coerceAtLeast(0f)
+        val zRight = if (openRight) ceil(colRight + featherSidePx).coerceAtMost(width.toFloat()) else ceil(colRight).coerceAtMost(width.toFloat())
+        val zBottom = if (openBottom) ceil(colBottom + featherBottomPx).coerceAtMost(height.toFloat()) else ceil(colBottom).coerceAtMost(height.toFloat())
 
         zoneRect.set(zLeft, zTop, zRight, zBottom)
         // 1px overlap outside zoneRect to eliminate 1px seam on saveLayer borders
