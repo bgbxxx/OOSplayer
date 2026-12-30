@@ -42,17 +42,29 @@ object PlayerThemeResolver {
     }
 
     private fun fromAlbumArt(bitmap: Bitmap?, veilAlpha: Int): PlayerPalette? {
-        bitmap ?: return null
-        val palette = Palette.from(bitmap).maximumColorCount(16).generate()
-        val seedAccent = palette.getLightVibrantColor(
-            palette.getVibrantColor(
-                palette.getLightMutedColor(0xFFF9B4C7.toInt())
-            )
-        )
-        val darkTint = palette.getDarkMutedColor(
-            palette.getDarkVibrantColor(0xFF181316.toInt())
-        )
-        return buildMd3eDarkPalette(seedAccent, darkTint, veilAlpha)
+        if (bitmap == null || bitmap.isRecycled) return null
+        return runCatching {
+            val softwareCopy = if (bitmap.config == Bitmap.Config.HARDWARE) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                null
+            }
+            val target = softwareCopy ?: bitmap
+            try {
+                val palette = Palette.from(target).maximumColorCount(16).generate()
+                val seedAccent = palette.getLightVibrantColor(
+                    palette.getVibrantColor(
+                        palette.getLightMutedColor(0xFFF9B4C7.toInt())
+                    )
+                )
+                val darkTint = palette.getDarkMutedColor(
+                    palette.getDarkVibrantColor(0xFF181316.toInt())
+                )
+                buildMd3eDarkPalette(seedAccent, darkTint, veilAlpha)
+            } finally {
+                softwareCopy?.recycle()
+            }
+        }.getOrNull()
     }
 
     private fun fromWallpaper(context: Context, veilAlpha: Int): PlayerPalette? {

@@ -132,6 +132,7 @@ class EdgeTriggerView(
 
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
+        if (zonePath.isEmpty) rebuildPaths(width, height)
         when {
             previewHighlighted -> {
                 canvas.drawPath(zonePath, fillPaint)

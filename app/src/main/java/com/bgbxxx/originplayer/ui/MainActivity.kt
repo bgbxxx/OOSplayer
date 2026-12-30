@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
 private data class PermissionState(
     val notificationAccessGranted: Boolean,
     val accessibilityGranted: Boolean,
+    val accessibilityEnabledInSettings: Boolean,
     val batteryUnrestricted: Boolean
 )
 
@@ -124,7 +125,8 @@ private fun readPermissionState(context: Context): PermissionState {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     return PermissionState(
         notificationAccessGranted = listeners.contains(pkg),
-        accessibilityGranted = EdgeAccessibilityService.isRunning.value || accessibility.contains(pkg),
+        accessibilityGranted = EdgeAccessibilityService.isRunning.value,
+        accessibilityEnabledInSettings = accessibility.contains(pkg),
         batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(pkg) == true
     )
 }
@@ -140,6 +142,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsState()
     val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsState()
     val triggerAttached by OverlayWindowManager.triggerAttached.collectAsState()
+    val overlayError by OverlayWindowManager.lastError.collectAsState()
     val previewState by OverlayPreviewBus.state.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
@@ -308,8 +311,10 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onAccent = onAccent,
                         cardBg = cardBg,
                         a11yRunning = a11yRunning,
+                        a11yEnabledInSettings = permissions.accessibilityEnabledInSettings,
                         triggerAttached = triggerAttached,
                         keyboardVisible = keyboardVisible,
+                        overlayError = overlayError,
                         gestureZonePreviewPinned = previewState.gestureZonePinned,
                         windowSizePreviewPinned = previewState.windowSizePinned,
                         onScaleChange = { v ->
@@ -774,8 +779,10 @@ private fun LayoutSettingsCard(
     onAccent: Color,
     cardBg: Color,
     a11yRunning: Boolean,
+    a11yEnabledInSettings: Boolean,
     triggerAttached: Boolean,
     keyboardVisible: Boolean,
+    overlayError: String?,
     gestureZonePreviewPinned: Boolean,
     windowSizePreviewPinned: Boolean,
     onScaleChange: (Float) -> Unit,
@@ -810,7 +817,11 @@ private fun LayoutSettingsCard(
 
             if (!a11yRunning) {
                 Text(
-                    text = "Включи «Спец. возможности (Blur & Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад».",
+                    text = if (a11yEnabledInSettings) {
+                        "Сервис спец. возможностей включён в настройках, но система его не запустила — выключи и снова включи тумблер OriginPlayer в Спец. возможностях."
+                    } else {
+                        "Включи «Спец. возможности (Blur & Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад»."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = accent
                 )
@@ -822,6 +833,13 @@ private fun LayoutSettingsCard(
                         (if (keyboardVisible) "открыта" else "скрыта"),
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFB5F1CC)
+                )
+            }
+            if (!overlayError.isNullOrBlank()) {
+                Text(
+                    text = "Ошибка оверлея: $overlayError",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFFB4AB)
                 )
             }
 

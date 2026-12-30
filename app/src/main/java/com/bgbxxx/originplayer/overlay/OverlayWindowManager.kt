@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowInsets
@@ -68,18 +69,22 @@ class OverlayWindowManager(
             ) { settings, sessions, selectedPkg, env, preview ->
                 StateBundle(settings, sessions, selectedPkg, env.first, env.second, preview)
             }.collect { bundle ->
-                lastSettings = bundle.settings
-                lastSessions = bundle.sessions
-                lastSelectedPkg = bundle.selectedPkg
-                lastLandscape = bundle.isLandscape
-                lastKeyboardVisible = bundle.isKeyboardVisible
-                lastPreview = bundle.preview
+                runCatching {
+                    lastSettings = bundle.settings
+                    lastSessions = bundle.sessions
+                    lastSelectedPkg = bundle.selectedPkg
+                    lastLandscape = bundle.isLandscape
+                    lastKeyboardVisible = bundle.isKeyboardVisible
+                    lastPreview = bundle.preview
 
-                if (bundle.preview.openPlayerSeq != lastOpenSeq) {
-                    lastOpenSeq = bundle.preview.openPlayerSeq
-                    openPlayerOverlay(bypassKeyboardGuard = true)
+                    if (bundle.preview.openPlayerSeq != lastOpenSeq) {
+                        lastOpenSeq = bundle.preview.openPlayerSeq
+                        openPlayerOverlay(bypassKeyboardGuard = true)
+                    }
+                    applyAllOverlays()
+                }.onFailure { err ->
+                    recordError("collect", err)
                 }
-                applyAllOverlays()
             }
         }
     }
@@ -94,6 +99,8 @@ class OverlayWindowManager(
         removePlayerOverlay()
         removeSizePreview()
         removeEdgeTrigger()
+        _triggerAttached.value = false
+        _sizePreviewAttached.value = false
     }
 
     private fun activeSession(): MediaSessionSnapshot? =
@@ -135,6 +142,7 @@ class OverlayWindowManager(
         // 3. Live update interactive player overlay if open
         playerOverlayView?.bindState(lastSettings, session, lastLandscape)
         _triggerAttached.value = edgeTriggerView != null
+        _sizePreviewAttached.value = sizePreviewView != null
 
         // Schedule auto-refresh when transient preview pulses expire
         mainHandler.removeCallbacks(refreshPreviewRunnable)
@@ -182,6 +190,9 @@ class OverlayWindowManager(
             runCatching {
                 windowManager.addView(view, lp)
                 edgeTriggerView = view
+                clearError()
+            }.onFailure { err ->
+                recordError("addEdgeTrigger", err)
             }
         } else {
             existing.updateStyle(
@@ -191,6 +202,10 @@ class OverlayWindowManager(
             )
             runCatching {
                 windowManager.updateViewLayout(existing, lp)
+                existing.invalidate()
+                clearError()
+            }.onFailure { err ->
+                recordError("updateEdgeTrigger", err)
             }
         }
     }
@@ -202,13 +217,23 @@ class OverlayWindowManager(
     }
 
     private fun ensureSizePreviewAttached(palette: com.bgbxxx.originplayer.theme.PlayerPalette) {
-        val metrics = windowManager.currentWindowMetrics
-        val bounds = metrics.bounds
-        val bottomInset = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom
+        val screenW: Int
+        val screenH: Int
+        val bottomInset: Int
+        val metricsResult = runCatching { windowManager.currentWindowMetrics }.getOrNull()
+        if (metricsResult != null) {
+            screenW = metricsResult.bounds.width()
+            screenH = metricsResult.bounds.height()
+            bottomInset = metricsResult.windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom
+        } else {
+            screenW = service.resources.displayMetrics.widthPixels
+            screenH = service.resources.displayMetrics.heightPixels
+            bottomInset = 0
+        }
 
         val spec = PlayerOverlayGeometry.compute(
-            screenWidthPx = bounds.width(),
-            screenHeightPx = bounds.height(),
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
             density = service.resources.displayMetrics.density,
             bottomInsetPx = bottomInset,
             scaleFactor = lastSettings.scaleFactor,
@@ -236,6 +261,9 @@ class OverlayWindowManager(
             runCatching {
                 windowManager.addView(view, lp)
                 sizePreviewView = view
+                clearError()
+            }.onFailure { err ->
+                recordError("addSizePreview", err)
             }
         } else {
             existing.updatePreview(spec, palette)
@@ -290,7 +318,9 @@ class OverlayWindowManager(
             runCatching {
                 windowManager.addView(overlay, lp)
                 playerOverlayView = overlay
-            }.onFailure {
+                clearError()
+            }.onFailure { err ->
+                recordError("addPlayerOverlay", err)
                 blurred?.recycle()
                 activeBlurredBitmap = null
                 applyAllOverlays()
@@ -318,8 +348,24 @@ class OverlayWindowManager(
         val preview: OverlayPreviewState
     )
 
+    private fun recordError(tag: String, err: Throwable) {
+        val msg = "$tag: ${err.javaClass.simpleName}: ${err.message.orEmpty()}"
+        Log.e("OriginPlayerOverlay", msg, err)
+        _lastError.value = msg
+    }
+
+    private fun clearError() {
+        if (_lastError.value != null) _lastError.value = null
+    }
+
     companion object {
         private val _triggerAttached = MutableStateFlow(false)
         val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()
+
+        private val _sizePreviewAttached = MutableStateFlow(false)
+        val sizePreviewAttached: StateFlow<Boolean> = _sizePreviewAttached.asStateFlow()
+
+        private val _lastError = MutableStateFlow<String?>(null)
+        val lastError: StateFlow<String?> = _lastError.asStateFlow()
     }
 }
