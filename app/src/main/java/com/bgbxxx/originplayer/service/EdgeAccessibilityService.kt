@@ -1,10 +1,12 @@
 package com.bgbxxx.originplayer.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import com.bgbxxx.originplayer.blur.ScreenBlurCapture
@@ -62,10 +64,18 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     private fun refreshKeyboardVisibility() {
         val visible = runCatching {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val bounds = wm?.currentWindowMetrics?.bounds
+            val screenW = bounds?.width() ?: resources.displayMetrics.widthPixels
+            val screenH = bounds?.height() ?: resources.displayMetrics.heightPixels
+            val minImeHeightPx = (140f * resources.displayMetrics.density).toInt()
+            val minImeWidthPx = (screenW * 0.45f).toInt()
+
             windows.any { win ->
                 if (win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@any false
                 win.getBoundsInScreen(imeBoundsRect)
-                imeBoundsRect.width() > 0 && imeBoundsRect.height() > 0
+                if (!imeBoundsRect.intersect(0, 0, screenW, screenH)) return@any false
+                imeBoundsRect.height() >= minImeHeightPx && imeBoundsRect.width() >= minImeWidthPx
             }
         }.getOrDefault(false)
         if (_isKeyboardVisible.value != visible) {

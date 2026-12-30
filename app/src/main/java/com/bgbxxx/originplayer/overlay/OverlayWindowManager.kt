@@ -20,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -74,7 +77,7 @@ class OverlayWindowManager(
 
                 if (bundle.preview.openPlayerSeq != lastOpenSeq) {
                     lastOpenSeq = bundle.preview.openPlayerSeq
-                    openPlayerOverlay()
+                    openPlayerOverlay(bypassKeyboardGuard = true)
                 }
                 applyAllOverlays()
             }
@@ -131,6 +134,7 @@ class OverlayWindowManager(
 
         // 3. Live update interactive player overlay if open
         playerOverlayView?.bindState(lastSettings, session, lastLandscape)
+        _triggerAttached.value = edgeTriggerView != null
 
         // Schedule auto-refresh when transient preview pulses expire
         mainHandler.removeCallbacks(refreshPreviewRunnable)
@@ -244,10 +248,10 @@ class OverlayWindowManager(
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
-    private fun openPlayerOverlay() {
+    private fun openPlayerOverlay(bypassKeyboardGuard: Boolean = false) {
         if (playerOverlayView != null) return
         if (lastLandscape && !lastSettings.allowLandscape) return
-        if (lastSettings.hideOnKeyboard && lastKeyboardVisible) return
+        if (!bypassKeyboardGuard && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
         // Hide trigger & preview overlays cleanly before taking screenshot
         removeSizePreview()
@@ -267,6 +271,7 @@ class OverlayWindowManager(
             }
             overlay.setBlurredBackground(blurred)
             overlay.bindState(lastSettings, activeSession(), lastLandscape)
+            overlay.prepareForEnter()
 
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -285,7 +290,6 @@ class OverlayWindowManager(
             runCatching {
                 windowManager.addView(overlay, lp)
                 playerOverlayView = overlay
-                overlay.post { overlay.playEnterAnimation() }
             }.onFailure {
                 blurred?.recycle()
                 activeBlurredBitmap = null
@@ -313,4 +317,9 @@ class OverlayWindowManager(
         val isKeyboardVisible: Boolean,
         val preview: OverlayPreviewState
     )
+
+    companion object {
+        private val _triggerAttached = MutableStateFlow(false)
+        val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()
+    }
 }

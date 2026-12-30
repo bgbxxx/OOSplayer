@@ -95,5 +95,5 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    // Crisp MD3E vectors live in res/drawable/ic_md3_*.xml (no 35MB material-icons-extended)
 }

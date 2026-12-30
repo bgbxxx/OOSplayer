@@ -3,14 +3,10 @@ package com.bgbxxx.originplayer.updater
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.bgbxxx.originplayer.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -134,87 +130,12 @@ object AppUpdater {
         }
     }
 
-    suspend fun downloadApk(
-        context: Context,
-        release: ReleaseInfo,
-        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
-
-            val partFile = File(updatesDir, "originplayer_update.apk.part")
-            val finalFile = File(updatesDir, "originplayer_update.apk")
-
-            val conn = (URL(release.downloadUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "OriginPlayer/${BuildConfig.VERSION_NAME}")
-            }
-
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    error("Ошибка загрузки APK: HTTP $code")
-                }
-
-                val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.assetSizeBytes
-                var downloaded = 0L
-                var lastReportAt = 0L
-                val buffer = ByteArray(16 * 1024)
-
-                conn.inputStream.use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportAt >= 80L || (total > 0L && downloaded >= total)) {
-                                lastReportAt = now
-                                onProgress(downloaded, total)
-                            }
-                        }
-                        output.flush()
-                    }
-                }
-
-                if (finalFile.exists()) finalFile.delete()
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
-                }
-                onProgress(downloaded, if (total > 0L) total else downloaded)
-                finalFile
-            } finally {
-                conn.disconnect()
-            }
-        }
-    }
-
-    fun canRequestPackageInstalls(context: Context): Boolean =
-        context.packageManager.canRequestPackageInstalls()
-
-    fun openInstallPermissionSettings(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-    }
-
-    fun installApk(context: Context, apkFile: File): Result<Unit> = runCatching {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    /**
+     * Opens the direct APK URL in the system browser / downloader so the app never needs
+     * REQUEST_INSTALL_PACKAGES (which triggers Play Protect dropper heuristics alongside Accessibility).
+     */
+    fun openReleaseDownload(context: Context, release: ReleaseInfo): Result<Unit> = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)

@@ -30,20 +30,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -78,11 +71,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bgbxxx.originplayer.BuildConfig
+import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.PlayerPrefs
+import com.bgbxxx.originplayer.overlay.OverlayWindowManager
 import com.bgbxxx.originplayer.updater.AppUpdater
 import com.bgbxxx.originplayer.updater.ReleaseInfo
 import kotlinx.coroutines.launch
-import java.io.File
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
@@ -144,15 +138,16 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val sessions by MediaHubService.sessions.collectAsState()
     val selectedPkg by MediaHubService.selectedPackage.collectAsState()
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsState()
+    val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsState()
+    val triggerAttached by OverlayWindowManager.triggerAttached.collectAsState()
     val previewState by OverlayPreviewBus.state.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
     var permissions by remember { mutableStateOf(readPermissionState(context)) }
     var updateUiState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
-    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
 
     fun triggerUpdateCheck() {
-        if (updateUiState is UpdateUiState.Checking || updateUiState is UpdateUiState.Downloading) return
+        if (updateUiState is UpdateUiState.Checking) return
         updateUiState = UpdateUiState.Checking
         coroutineScope.launch {
             val result = AppUpdater.checkLatestRelease()
@@ -168,33 +163,9 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
         }
     }
 
-    fun launchInstall(apkFile: File) {
-        if (!AppUpdater.canRequestPackageInstalls(context)) {
-            pendingInstallFile = apkFile
-            AppUpdater.openInstallPermissionSettings(context)
-            return
-        }
-        pendingInstallFile = null
-        AppUpdater.installApk(context, apkFile).onFailure { err ->
-            updateUiState = UpdateUiState.Error(err.message ?: "Не удалось открыть установщик")
-        }
-    }
-
-    fun startUpdateDownload(release: ReleaseInfo) {
-        updateUiState = UpdateUiState.Downloading(release, 0L, release.assetSizeBytes)
-        coroutineScope.launch {
-            val result = AppUpdater.downloadApk(context, release) { downloaded, total ->
-                updateUiState = UpdateUiState.Downloading(release, downloaded, total)
-            }
-            result.fold(
-                onSuccess = { file ->
-                    updateUiState = UpdateUiState.ReadyToInstall(release, file)
-                    launchInstall(file)
-                },
-                onFailure = { err ->
-                    updateUiState = UpdateUiState.Error(err.message ?: "Ошибка скачивания APK")
-                }
-            )
+    fun openReleaseDownload(release: ReleaseInfo) {
+        AppUpdater.openReleaseDownload(context, release).onFailure { err ->
+            updateUiState = UpdateUiState.Error(err.message ?: "Не удалось открыть ссылку на APK")
         }
     }
 
@@ -205,13 +176,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     DisposableEffect(lifecycleOwner, a11yRunning) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    permissions = readPermissionState(context)
-                    val pending = pendingInstallFile
-                    if (pending != null && pending.exists() && AppUpdater.canRequestPackageInstalls(context)) {
-                        launchInstall(pending)
-                    }
-                }
+                Lifecycle.Event.ON_RESUME -> permissions = readPermissionState(context)
                 Lifecycle.Event.ON_STOP -> OverlayPreviewBus.clearAllPreviews()
                 else -> Unit
             }
@@ -289,8 +254,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onAccent = onAccent,
                         cardBg = cardBg,
                         onCheckClick = { triggerUpdateCheck() },
-                        onDownloadClick = { release -> startUpdateDownload(release) },
-                        onInstallClick = { file -> launchInstall(file) }
+                        onDownloadClick = { release -> openReleaseDownload(release) }
                     )
                 }
 
@@ -344,6 +308,8 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onAccent = onAccent,
                         cardBg = cardBg,
                         a11yRunning = a11yRunning,
+                        triggerAttached = triggerAttached,
+                        keyboardVisible = keyboardVisible,
                         gestureZonePreviewPinned = previewState.gestureZonePinned,
                         windowSizePreviewPinned = previewState.windowSizePinned,
                         onScaleChange = { v ->
@@ -393,12 +359,6 @@ private sealed interface UpdateUiState {
     data object Checking : UpdateUiState
     data class UpToDate(val release: ReleaseInfo) : UpdateUiState
     data class Available(val release: ReleaseInfo) : UpdateUiState
-    data class Downloading(
-        val release: ReleaseInfo,
-        val downloadedBytes: Long,
-        val totalBytes: Long
-    ) : UpdateUiState
-    data class ReadyToInstall(val release: ReleaseInfo, val apkFile: File) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
 }
 
@@ -409,8 +369,7 @@ private fun AppUpdateCard(
     onAccent: Color,
     cardBg: Color,
     onCheckClick: () -> Unit,
-    onDownloadClick: (ReleaseInfo) -> Unit,
-    onInstallClick: (File) -> Unit
+    onDownloadClick: (ReleaseInfo) -> Unit
 ) {
     val currentLabel = "v${BuildConfig.VERSION_NAME} • ${BuildConfig.GIT_SHA}"
 
@@ -428,7 +387,7 @@ private fun AppUpdateCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
+                    painter = painterResource(R.drawable.ic_md3_update),
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(20.dp)
@@ -452,7 +411,7 @@ private fun AppUpdateCard(
                         strokeWidth = 2.2.dp,
                         color = accent
                     )
-                } else if (state !is UpdateUiState.Downloading) {
+                } else {
                     FilledTonalIconButton(onClick = onCheckClick) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Проверить обновления")
                     }
@@ -504,71 +463,12 @@ private fun AppUpdateCard(
                         )
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
+                            painter = painterResource(R.drawable.ic_md3_download),
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Скачать и установить", fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                is UpdateUiState.Downloading -> {
-                    val progress = if (state.totalBytes > 0L) {
-                        (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    val pct = (progress * 100f).roundToInt()
-                    val dlStr = AppUpdater.formatBytes(state.downloadedBytes)
-                    val totStr = AppUpdater.formatBytes(state.totalBytes)
-                    Text(
-                        text = if (state.totalBytes > 0L) {
-                            "Загрузка: $pct% ($dlStr / $totStr)"
-                        } else {
-                            "Загрузка: $dlStr"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = accent
-                    )
-                    if (state.totalBytes > 0L) {
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = accent,
-                            trackColor = Color(0xFF2D242A)
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = accent,
-                            trackColor = Color(0xFF2D242A)
-                        )
-                    }
-                }
-
-                is UpdateUiState.ReadyToInstall -> {
-                    Text(
-                        text = "APK загружен (${state.release.title}). Нажми, если установщик не открылся автоматически.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB5F1CC)
-                    )
-                    FilledTonalButton(
-                        onClick = { onInstallClick(state.apkFile) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = accent,
-                            contentColor = onAccent
-                        )
-                    ) {
-                        Text("Установить обновление", fontWeight = FontWeight.Bold)
+                        Text("Скачать APK", fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -606,7 +506,7 @@ private fun LiveMediaPreviewCard(
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.MusicNote,
+                    painter = painterResource(R.drawable.ic_md3_music_note),
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(20.dp)
@@ -641,7 +541,10 @@ private fun LiveMediaPreviewCard(
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalIconButton(onClick = { MediaHubService.skipPrevious() }) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
+                        Icon(
+                            painter = painterResource(R.drawable.ic_md3_skip_previous),
+                            contentDescription = "Previous"
+                        )
                     }
                     FilledTonalIconButton(
                         onClick = { MediaHubService.togglePlayPause() },
@@ -651,12 +554,17 @@ private fun LiveMediaPreviewCard(
                         )
                     ) {
                         Icon(
-                            if (session.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            painter = painterResource(
+                                if (session.isPlaying) R.drawable.ic_md3_pause else R.drawable.ic_md3_play
+                            ),
                             contentDescription = "Play/Pause"
                         )
                     }
                     FilledTonalIconButton(onClick = { MediaHubService.skipNext() }) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+                        Icon(
+                            painter = painterResource(R.drawable.ic_md3_skip_next),
+                            contentDescription = "Next"
+                        )
                     }
                 }
             }
@@ -866,6 +774,8 @@ private fun LayoutSettingsCard(
     onAccent: Color,
     cardBg: Color,
     a11yRunning: Boolean,
+    triggerAttached: Boolean,
+    keyboardVisible: Boolean,
     gestureZonePreviewPinned: Boolean,
     windowSizePreviewPinned: Boolean,
     onScaleChange: (Float) -> Unit,
@@ -903,6 +813,15 @@ private fun LayoutSettingsCard(
                     text = "Включи «Спец. возможности (Blur & Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад».",
                     style = MaterialTheme.typography.bodySmall,
                     color = accent
+                )
+            } else {
+                Text(
+                    text = "Полоска жеста: " +
+                        (if (triggerAttached) "активна" else "скрыта") +
+                        " • Клавиатура: " +
+                        (if (keyboardVisible) "открыта" else "скрыта"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB5F1CC)
                 )
             }
 

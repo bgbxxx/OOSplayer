@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -31,6 +32,30 @@ class ProgressiveBlurBackdropView @JvmOverloads constructor(
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
 
+    // Reusable unit shaders + matrices => zero heap allocations during 120Hz spring animations
+    private val leftUnitShader = LinearGradient(
+        0f, 0f, 1f, 0f, SMOOTHSTEP_COLORS_IN, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
+    )
+    private val rightUnitShader = LinearGradient(
+        0f, 0f, 1f, 0f, SMOOTHSTEP_COLORS_OUT, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
+    )
+    private val topUnitShader = LinearGradient(
+        0f, 0f, 0f, 1f, SMOOTHSTEP_COLORS_IN, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
+    )
+    private val bottomUnitShader = LinearGradient(
+        0f, 0f, 0f, 1f, SMOOTHSTEP_COLORS_OUT, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
+    )
+
+    private val leftMatrix = Matrix()
+    private val rightMatrix = Matrix()
+    private val topMatrix = Matrix()
+    private val bottomMatrix = Matrix()
+
+    private var hasLeftMask = false
+    private var hasRightMask = false
+    private var hasTopMask = false
+    private var hasBottomMask = false
+
     private var blurredBg: Bitmap? = null
     private val fullScreenRect = RectF()
     private val zoneRect = RectF()
@@ -46,11 +71,6 @@ class ProgressiveBlurBackdropView @JvmOverloads constructor(
     private var openRight = false
     private var openBottom = false
     private var isFullWidth = false
-
-    private var leftShader: LinearGradient? = null
-    private var rightShader: LinearGradient? = null
-    private var topShader: LinearGradient? = null
-    private var bottomShader: LinearGradient? = null
 
     private val featherSidePx = dp(62f)
     private val featherTopFullPx = dp(78f)
@@ -106,48 +126,67 @@ class ProgressiveBlurBackdropView @JvmOverloads constructor(
     private fun rebuildZoneAndShaders() {
         if (width == 0 || height == 0 || colRight <= colLeft || colBottom <= colTop) {
             zoneRect.setEmpty()
+            hasLeftMask = false
+            hasRightMask = false
+            hasTopMask = false
+            hasBottomMask = false
             return
         }
 
+        val wF = width.toFloat()
+        val hF = height.toFloat()
         val featherTop = if (isFullWidth) featherTopFullPx else featherTopColPx
 
         val zLeft = if (openLeft) floor(colLeft - featherSidePx).coerceAtLeast(0f) else floor(colLeft).coerceAtLeast(0f)
         val zTop = if (openTop) floor(colTop - featherTop).coerceAtLeast(0f) else floor(colTop).coerceAtLeast(0f)
-        val zRight = if (openRight) ceil(colRight + featherSidePx).coerceAtMost(width.toFloat()) else ceil(colRight).coerceAtMost(width.toFloat())
-        val zBottom = if (openBottom) ceil(colBottom + featherBottomPx).coerceAtMost(height.toFloat()) else ceil(colBottom).coerceAtMost(height.toFloat())
+        val zRight = if (openRight) ceil(colRight + featherSidePx).coerceAtMost(wF) else ceil(colRight).coerceAtMost(wF)
+        val zBottom = if (openBottom) ceil(colBottom + featherBottomPx).coerceAtMost(hF) else ceil(colBottom).coerceAtMost(hF)
+
+        if (zRight <= zLeft || zBottom <= zTop) {
+            zoneRect.setEmpty()
+            hasLeftMask = false
+            hasRightMask = false
+            hasTopMask = false
+            hasBottomMask = false
+            return
+        }
 
         zoneRect.set(zLeft, zTop, zRight, zBottom)
         // 1px overlap outside zoneRect to eliminate 1px seam on saveLayer borders
         maskDrawRect.set(zLeft - 1f, zTop - 1f, zRight + 1f, zBottom + 1f)
 
-        // Start gradients 2px inside open borders
-        leftShader = if (openLeft && colLeft > zLeft + 2f) {
-            LinearGradient(
-                zLeft + 2f, 0f, colLeft, 0f,
-                SMOOTHSTEP_COLORS_IN, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
-            )
-        } else null
+        // Start gradients 2px inside open borders using pre-allocated matrices
+        val leftSpan = colLeft - (zLeft + 2f)
+        hasLeftMask = openLeft && leftSpan > 1f
+        if (hasLeftMask) {
+            leftMatrix.setScale(leftSpan, 1f)
+            leftMatrix.postTranslate(zLeft + 2f, 0f)
+            leftUnitShader.setLocalMatrix(leftMatrix)
+        }
 
-        rightShader = if (openRight && zRight - 2f > colRight) {
-            LinearGradient(
-                colRight, 0f, zRight - 2f, 0f,
-                SMOOTHSTEP_COLORS_OUT, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
-            )
-        } else null
+        val rightSpan = (zRight - 2f) - colRight
+        hasRightMask = openRight && rightSpan > 1f
+        if (hasRightMask) {
+            rightMatrix.setScale(rightSpan, 1f)
+            rightMatrix.postTranslate(colRight, 0f)
+            rightUnitShader.setLocalMatrix(rightMatrix)
+        }
 
-        topShader = if (openTop && colTop > zTop + 2f) {
-            LinearGradient(
-                0f, zTop + 2f, 0f, colTop,
-                SMOOTHSTEP_COLORS_IN, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
-            )
-        } else null
+        val topSpan = colTop - (zTop + 2f)
+        hasTopMask = openTop && topSpan > 1f
+        if (hasTopMask) {
+            topMatrix.setScale(1f, topSpan)
+            topMatrix.postTranslate(0f, zTop + 2f)
+            topUnitShader.setLocalMatrix(topMatrix)
+        }
 
-        bottomShader = if (openBottom && zBottom - 2f > colBottom) {
-            LinearGradient(
-                0f, colBottom, 0f, zBottom - 2f,
-                SMOOTHSTEP_COLORS_OUT, SMOOTHSTEP_STOPS, Shader.TileMode.CLAMP
-            )
-        } else null
+        val bottomSpan = (zBottom - 2f) - colBottom
+        hasBottomMask = openBottom && bottomSpan > 1f
+        if (hasBottomMask) {
+            bottomMatrix.setScale(1f, bottomSpan)
+            bottomMatrix.postTranslate(0f, colBottom)
+            bottomUnitShader.setLocalMatrix(bottomMatrix)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -162,22 +201,22 @@ class ProgressiveBlurBackdropView @JvmOverloads constructor(
         canvas.drawRect(zoneRect, veilPaint)
 
         // 3. Horizontal DST_IN masks
-        leftShader?.let {
-            maskPaint.shader = it
+        if (hasLeftMask) {
+            maskPaint.shader = leftUnitShader
             canvas.drawRect(maskDrawRect, maskPaint)
         }
-        rightShader?.let {
-            maskPaint.shader = it
+        if (hasRightMask) {
+            maskPaint.shader = rightUnitShader
             canvas.drawRect(maskDrawRect, maskPaint)
         }
 
         // 4. Vertical DST_IN masks over same saveLayer (multiplies alphas for soft corners)
-        topShader?.let {
-            maskPaint.shader = it
+        if (hasTopMask) {
+            maskPaint.shader = topUnitShader
             canvas.drawRect(maskDrawRect, maskPaint)
         }
-        bottomShader?.let {
-            maskPaint.shader = it
+        if (hasBottomMask) {
+            maskPaint.shader = bottomUnitShader
             canvas.drawRect(maskDrawRect, maskPaint)
         }
 
