@@ -512,7 +512,7 @@ class PlayerOverlayView(
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MARQUEE
             marqueeRepeatLimit = -1
-            isHorizontallyScrolling = true
+            setHorizontallyScrolling(true)
             isSelected = true
             isFocusable = false
             isFocusableInTouchMode = false
@@ -526,7 +526,7 @@ class PlayerOverlayView(
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MARQUEE
             marqueeRepeatLimit = -1
-            isHorizontallyScrolling = true
+            setHorizontallyScrolling(true)
             isSelected = true
             isFocusable = false
             isFocusableInTouchMode = false
