@@ -424,11 +424,19 @@ class PlayerOverlayView(
     fun bindState(
         settings: PlayerSettings,
         session: MediaSessionSnapshot?,
-        isLandscape: Boolean
+        isLandscape: Boolean,
+        liveBlurActive: Boolean = true
     ) {
+        val layoutDirty = currentSpec == null ||
+            currentSettings.scaleFactor != settings.scaleFactor ||
+            currentIsLandscape != isLandscape ||
+            (currentSession?.isPlaying != session?.isPlaying) ||
+            (currentSession?.hasLikeAction != session?.hasLikeAction)
+
         currentSettings = settings
         currentSession = session
         currentIsLandscape = isLandscape
+        this.liveBlurActive = liveBlurActive
 
         val palette = PlayerThemeResolver.resolve(
             context = context,
@@ -437,7 +445,9 @@ class PlayerOverlayView(
             custom = settings.toCustomColorConfig()
         )
         applyPalette(palette, session, settings)
-        applyLayoutMetrics()
+        if (layoutDirty) {
+            applyLayoutMetrics()
+        }
     }
 
     private fun applyPalette(
