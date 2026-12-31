@@ -81,9 +81,22 @@ class PlayerOverlayView(
 
     private var currentSettings: PlayerSettings = PlayerSettings()
     private var currentSession: MediaSessionSnapshot? = null
+    private var currentPalette: PlayerPalette? = null
     private var liveBlurActive: Boolean = true
     private var layoutInitialized: Boolean = false
     private var isDismissing: Boolean = false
+
+    private var optimisticLikeTarget: Boolean? = null
+    private var optimisticLikeTrackKey: String? = null
+    private val optimisticLikeRevertRunnable = Runnable {
+        if (optimisticLikeTarget != null) {
+            optimisticLikeTarget = null
+            optimisticLikeTrackKey = null
+            currentPalette?.let { pal ->
+                applyLikeButtonStyle(pal, currentSession?.isLiked == true)
+            }
+        }
+    }
 
     private var dragStartRawX = 0f
     private var dragStartRawY = 0f
@@ -125,6 +138,9 @@ class PlayerOverlayView(
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(positionTicker)
+        mainHandler.removeCallbacks(optimisticLikeRevertRunnable)
+        optimisticLikeTarget = null
+        optimisticLikeTrackKey = null
         snapBackAnimator?.cancel()
         snapBackAnimator = null
         recycleVelocityTracker()
@@ -390,8 +406,8 @@ class PlayerOverlayView(
 
         likeBtn = buttonGroup.addExpressiveButton(
             baseWeight = 0.95f,
-            iconRes = R.drawable.ic_md3_favorite
-        ) { MediaHubService.triggerLike() }
+            iconRes = R.drawable.ic_md3_favorite_border
+        ) { handleLikeClick() }
 
         cardContainer.addView(
             buttonGroup,
@@ -415,6 +431,7 @@ class PlayerOverlayView(
         currentSettings = settings
         currentSession = session
         this.liveBlurActive = liveBlurActive
+        reconcileOptimisticLike(session)
 
         val palette = PlayerThemeResolver.resolve(
             context = context,
@@ -422,6 +439,7 @@ class PlayerOverlayView(
             albumArt = session?.albumArt,
             custom = settings.toCustomColorConfig()
         )
+        currentPalette = palette
         applyPalette(palette, session, settings)
         if (layoutDirty) {
             applyLayoutMetrics()
@@ -459,15 +477,7 @@ class PlayerOverlayView(
         nextBtn.setFillColor(palette.surfacePillArgb)
         nextBtn.setIconTint(palette.onSurfaceArgb)
 
-        val isLiked = session?.isLiked == true
-        likeBtn.setFillColor(
-            if (isLiked) ColorUtils.blendARGB(palette.surfacePillArgb, palette.accentArgb, 0.24f)
-            else palette.surfacePillArgb
-        )
-        likeBtn.setVectorIcon(
-            if (isLiked) R.drawable.ic_md3_favorite else R.drawable.ic_md3_favorite_border,
-            if (isLiked) palette.accentArgb else palette.onSurfaceArgb
-        )
+        applyLikeButtonStyle(palette, resolveDisplayedLiked(session))
 
         playPauseBtn.setFillColor(palette.accentArgb)
         val isPlaying = session?.isPlaying == true
@@ -507,6 +517,57 @@ class PlayerOverlayView(
         }
 
         refreshPlaybackProgress()
+    }
+
+    private fun sessionTrackKey(session: MediaSessionSnapshot?): String? {
+        if (session == null) return null
+        return "${session.packageName}|${session.title}|${session.artist}"
+    }
+
+    private fun reconcileOptimisticLike(session: MediaSessionSnapshot?) {
+        val target = optimisticLikeTarget ?: return
+        val key = sessionTrackKey(session)
+        if (session == null || !session.hasLikeAction || key != optimisticLikeTrackKey || session.isLiked == target) {
+            mainHandler.removeCallbacks(optimisticLikeRevertRunnable)
+            optimisticLikeTarget = null
+            optimisticLikeTrackKey = null
+        }
+    }
+
+    private fun resolveDisplayedLiked(session: MediaSessionSnapshot?): Boolean {
+        if (session == null) return false
+        val target = optimisticLikeTarget
+        if (target != null && sessionTrackKey(session) == optimisticLikeTrackKey) {
+            return target
+        }
+        return session.isLiked
+    }
+
+    private fun applyLikeButtonStyle(palette: PlayerPalette, isLiked: Boolean) {
+        likeBtn.setFillColor(
+            if (isLiked) ColorUtils.blendARGB(palette.surfacePillArgb, palette.accentArgb, 0.24f)
+            else palette.surfacePillArgb
+        )
+        likeBtn.setVectorIcon(
+            if (isLiked) R.drawable.ic_md3_favorite else R.drawable.ic_md3_favorite_border,
+            if (isLiked) palette.accentArgb else palette.onSurfaceArgb
+        )
+    }
+
+    private fun handleLikeClick() {
+        val session = currentSession ?: return
+        if (!session.hasLikeAction) return
+        val targetLiked = !resolveDisplayedLiked(session)
+        val dispatched = MediaHubService.triggerLike(session.packageName)
+        if (!dispatched) return
+
+        optimisticLikeTrackKey = sessionTrackKey(session)
+        optimisticLikeTarget = targetLiked
+        currentPalette?.let { pal ->
+            applyLikeButtonStyle(pal, targetLiked)
+        }
+        mainHandler.removeCallbacks(optimisticLikeRevertRunnable)
+        mainHandler.postDelayed(optimisticLikeRevertRunnable, OPTIMISTIC_LIKE_TIMEOUT_MS)
     }
 
     private fun refreshPlaybackProgress() {
@@ -593,4 +654,8 @@ class PlayerOverlayView(
 
     private fun dp(value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
+    companion object {
+        private const val OPTIMISTIC_LIKE_TIMEOUT_MS = 4500L
+    }
 }
