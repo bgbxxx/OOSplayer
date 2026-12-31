@@ -8,7 +8,7 @@
 
     <style name="OriginBlurWindowAnim">
         <item name="android:windowEnterAnimation">@anim/blur_fade_in</item>
-        <item name="android:windowExitAnimation">@anim/blur_fade_out</item>
+        <item name="android:windowExitAnimation">@null</item>
     </style>
 
     <style name="Theme.OriginBlurLayer" parent="android:Theme.Translucent.NoTitleBar">

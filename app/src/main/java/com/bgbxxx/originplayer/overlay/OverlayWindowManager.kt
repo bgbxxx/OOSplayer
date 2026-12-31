@@ -353,13 +353,18 @@ class OverlayWindowManager(
 
         val themedContext = ContextThemeWrapper(service, R.style.Theme_OriginBlurLayer)
         val shownAtMs = SystemClock.uptimeMillis()
+        val dismissTravelPx = (screenW - baseX + dp(12f)).coerceAtLeast(cardW.toFloat())
 
         val overlay = PlayerOverlayView(
             context = themedContext,
+            dismissTravelPx = dismissTravelPx,
             onDragChanged = { offsetX, windowAlpha ->
                 updatePlayerWindowDrag(offsetX, windowAlpha)
             },
-            onDismissRequested = {
+            onDismissStarted = {
+                markPlayerWindowNonTouchable()
+            },
+            onDismissFinished = {
                 dismissPlayerOverlay()
             }
         )
@@ -374,7 +379,7 @@ class OverlayWindowManager(
                 override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                     if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                         if (SystemClock.uptimeMillis() - shownAtMs > 120L) {
-                            dismissPlayerOverlay()
+                            overlay.animateDismiss(0f)
                         }
                         return true
                     }
@@ -442,11 +447,20 @@ class OverlayWindowManager(
         }
     }
 
+    private fun markPlayerWindowNonTouchable() {
+        val win = playerDialog?.window ?: return
+        runCatching {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+            win.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        }
+    }
+
     private fun updatePlayerWindowDrag(offsetX: Float, windowAlpha: Float) {
         val win = playerDialog?.window ?: return
         val newX = playerBaseX + offsetX.roundToInt().coerceAtLeast(0)
-        val newAlpha = windowAlpha.coerceIn(0.25f, 1f)
-        if (newX == lastAppliedDragX && abs(newAlpha - lastAppliedDragAlpha) < 0.01f) return
+        val newAlpha = windowAlpha.coerceIn(0f, 1f)
+        val forceZeroAlpha = newAlpha == 0f && lastAppliedDragAlpha != 0f
+        if (!forceZeroAlpha && newX == lastAppliedDragX && abs(newAlpha - lastAppliedDragAlpha) < 0.005f) return
 
         lastAppliedDragX = newX
         lastAppliedDragAlpha = newAlpha

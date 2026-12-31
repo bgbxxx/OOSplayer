@@ -1,5 +1,7 @@
 package com.bgbxxx.originplayer.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
@@ -14,10 +16,10 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
-import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,7 +34,9 @@ import com.bgbxxx.originplayer.theme.PlayerThemeResolver
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Pure View MD3E player content hosted directly inside the unified blur Dialog window.
@@ -41,8 +45,10 @@ import kotlin.math.roundToInt
  */
 class PlayerOverlayView(
     context: Context,
+    private val dismissTravelPx: Float,
     private val onDragChanged: (offsetX: Float, windowAlpha: Float) -> Unit,
-    private val onDismissRequested: () -> Unit
+    private val onDismissStarted: () -> Unit,
+    private val onDismissFinished: () -> Unit
 ) : FrameLayout(context) {
 
     private val cardContainer = LinearLayout(context)
@@ -78,6 +84,8 @@ class PlayerOverlayView(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var snapBackAnimator: ValueAnimator? = null
+    private var dismissAnimator: ValueAnimator? = null
+    private var dismissCancelledByDetach: Boolean = false
 
     private var currentSettings: PlayerSettings = PlayerSettings()
     private var currentSession: MediaSessionSnapshot? = null
@@ -103,7 +111,12 @@ class PlayerOverlayView(
     private var currentDragOffsetX = 0f
     private var currentWindowAlpha = 1f
     private var draggingCard = false
-    private var velocityTracker: VelocityTracker? = null
+
+    // Screen-space (rawX) velocity ring buffer — immune to window lp.x movement during drag.
+    private val velSamplesX = FloatArray(VELOCITY_RING_SIZE)
+    private val velSamplesTimeMs = LongArray(VELOCITY_RING_SIZE)
+    private var velSampleCount = 0
+    private var velSampleHead = 0
 
     private val touchSlopPx = dp(8f)
     private val dismissVelocityPxPerSec = dp(320f)
@@ -143,22 +156,62 @@ class PlayerOverlayView(
         optimisticLikeTrackKey = null
         snapBackAnimator?.cancel()
         snapBackAnimator = null
-        recycleVelocityTracker()
+        dismissCancelledByDetach = true
+        dismissAnimator?.cancel()
+        dismissAnimator = null
+        resetRawVelocity()
         super.onDetachedFromWindow()
     }
 
-    private fun ensureVelocityTracker(): VelocityTracker {
-        return velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+    private fun resetRawVelocity() {
+        velSampleCount = 0
+        velSampleHead = 0
     }
 
-    private fun recycleVelocityTracker() {
-        velocityTracker?.recycle()
-        velocityTracker = null
+    private fun recordRawVelocitySample(rawX: Float, eventTimeMs: Long) {
+        if (velSampleCount > 0) {
+            val prevIdx = (velSampleHead - 1 + VELOCITY_RING_SIZE) % VELOCITY_RING_SIZE
+            if (velSamplesTimeMs[prevIdx] == eventTimeMs) {
+                velSamplesX[prevIdx] = rawX
+                return
+            }
+        }
+        velSamplesX[velSampleHead] = rawX
+        velSamplesTimeMs[velSampleHead] = eventTimeMs
+        velSampleHead = (velSampleHead + 1) % VELOCITY_RING_SIZE
+        if (velSampleCount < VELOCITY_RING_SIZE) {
+            velSampleCount++
+        }
     }
+
+    private fun computeRawVelocityPxPerSec(nowMs: Long): Float {
+        if (velSampleCount < 2) return 0f
+        val newestIdx = (velSampleHead - 1 + VELOCITY_RING_SIZE) % VELOCITY_RING_SIZE
+        val newestTime = velSamplesTimeMs[newestIdx]
+        if (nowMs - newestTime > 120L) return 0f
+        val newestX = velSamplesX[newestIdx]
+
+        var refIdx = -1
+        for (back in 1 until velSampleCount) {
+            val idx = (newestIdx - back + VELOCITY_RING_SIZE) % VELOCITY_RING_SIZE
+            val dt = newestTime - velSamplesTimeMs[idx]
+            if (dt > 110L) break
+            refIdx = idx
+            if (dt >= 45L) break
+        }
+        if (refIdx < 0) return 0f
+
+        val dtMs = newestTime - velSamplesTimeMs[refIdx]
+        if (dtMs < 8L) return 0f
+        return (newestX - velSamplesX[refIdx]) * 1000f / dtMs.toFloat()
+    }
+
+    private fun resolveDismissTravelPx(): Float =
+        max(dismissTravelPx, max(width.toFloat() + dp(16f), dp(220f)))
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            triggerDismiss()
+            animateDismiss(0f)
             return true
         }
         if (isDismissing) return true
@@ -168,12 +221,12 @@ class PlayerOverlayView(
                 dragStartRawX = event.rawX - currentDragOffsetX
                 dragStartRawY = event.rawY
                 draggingCard = false
-                recycleVelocityTracker()
-                ensureVelocityTracker().addMovement(event)
+                resetRawVelocity()
+                recordRawVelocitySample(event.rawX, event.eventTime)
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
-                ensureVelocityTracker().addMovement(event)
+                recordRawVelocitySample(event.rawX, event.eventTime)
                 val dx = event.rawX - dragStartRawX
                 val dy = abs(event.rawY - dragStartRawY)
                 if (dx > touchSlopPx && dx > dy * 0.85f) {
@@ -184,7 +237,7 @@ class PlayerOverlayView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (!draggingCard) {
-                    recycleVelocityTracker()
+                    resetRawVelocity()
                 }
             }
         }
@@ -193,11 +246,10 @@ class PlayerOverlayView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            triggerDismiss()
+            animateDismiss(0f)
             return true
         }
         if (isDismissing) return true
-        ensureVelocityTracker().addMovement(event)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -205,9 +257,12 @@ class PlayerOverlayView(
                 dragStartRawX = event.rawX - currentDragOffsetX
                 dragStartRawY = event.rawY
                 draggingCard = false
+                resetRawVelocity()
+                recordRawVelocitySample(event.rawX, event.eventTime)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                recordRawVelocitySample(event.rawX, event.eventTime)
                 val dx = event.rawX - dragStartRawX
                 val dy = abs(event.rawY - dragStartRawY)
                 if (!draggingCard && dx > touchSlopPx && dx > dy * 0.85f) {
@@ -215,20 +270,19 @@ class PlayerOverlayView(
                     draggingCard = true
                 }
                 if (draggingCard) {
-                    val tx = dx.coerceAtLeast(0f)
-                    val fadeRange = max(width.toFloat(), dp(180f))
-                    val dragFrac = (tx / fadeRange).coerceIn(0f, 1f)
+                    val travel = resolveDismissTravelPx()
+                    val tx = dx.coerceIn(0f, travel)
+                    val dragFrac = (tx / travel).coerceIn(0f, 1f)
                     currentDragOffsetX = tx
-                    currentWindowAlpha = (1f - dragFrac * 0.55f).coerceIn(0.45f, 1f)
+                    currentWindowAlpha = (1f - dragFrac * dragFrac * 0.75f).coerceIn(0.25f, 1f)
                     onDragChanged(currentDragOffsetX, currentWindowAlpha)
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val vt = velocityTracker
-                vt?.computeCurrentVelocity(1000)
-                val vx = vt?.xVelocity ?: 0f
-                recycleVelocityTracker()
+                recordRawVelocitySample(event.rawX, event.eventTime)
+                val vx = computeRawVelocityPxPerSec(event.eventTime)
+                resetRawVelocity()
 
                 if (draggingCard) {
                     draggingCard = false
@@ -237,7 +291,7 @@ class PlayerOverlayView(
                         tx > dismissMinDragPx ||
                         (vx > dismissVelocityPxPerSec && tx > dp(10f))
                     if (shouldDismiss) {
-                        triggerDismiss()
+                        animateDismiss(vx.coerceAtLeast(0f))
                     } else {
                         animateSnapBack()
                     }
@@ -245,7 +299,7 @@ class PlayerOverlayView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                recycleVelocityTracker()
+                resetRawVelocity()
                 if (draggingCard) {
                     draggingCard = false
                     animateSnapBack()
@@ -256,11 +310,75 @@ class PlayerOverlayView(
         return super.onTouchEvent(event)
     }
 
-    private fun triggerDismiss() {
+    /**
+     * Single continuous velocity-matched exit maneuver for ALL close paths
+     * (fast flick, slow drag release, tap/swipe outside).
+     * Drives the exact same unified Dialog window (lp.x + lp.alpha) all the way off-screen
+     * without any XML exit-animation handoff hitch.
+     */
+    fun animateDismiss(initialVelocityPxPerSec: Float = 0f) {
         if (isDismissing) return
         isDismissing = true
+        draggingCard = false
+        buttonGroup.clearPressedButton()
         snapBackAnimator?.cancel()
-        onDismissRequested()
+        snapBackAnimator = null
+        mainHandler.removeCallbacks(positionTicker)
+        onDismissStarted()
+
+        val targetX = resolveDismissTravelPx()
+        val startX = currentDragOffsetX.coerceIn(0f, targetX)
+        val startAlpha = currentWindowAlpha.coerceIn(0f, 1f)
+        val dist = (targetX - startX).coerceAtLeast(0f)
+
+        if (dist <= dp(2f) || startAlpha <= 0.02f) {
+            currentDragOffsetX = targetX
+            currentWindowAlpha = 0f
+            onDragChanged(targetX, 0f)
+            onDismissFinished()
+            return
+        }
+
+        val v0 = initialVelocityPxPerSec.coerceAtLeast(0f)
+        val baseDurationSec = (0.185f * sqrt((dist / targetX).coerceIn(0.05f, 1f)))
+            .coerceIn(0.11f, 0.19f)
+        val durationSec = if (v0 > 1f) {
+            // Keep final velocity >= ~0.43*v0 so fast flicks glide cleanly off-screen without braking or overshoot.
+            val velDurationSec = (1.35f * dist) / v0
+            min(baseDurationSec, velDurationSec).coerceAtLeast(0.032f)
+        } else {
+            baseDurationSec
+        }
+
+        val accel = 2f * (dist - v0 * durationSec) / (durationSec * durationSec)
+        val durationMs = (durationSec * 1000f).roundToInt().coerceAtLeast(32).toLong()
+
+        dismissCancelledByDetach = false
+        dismissAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                val u = anim.animatedValue as Float
+                val t = u * durationSec
+                val x = (startX + v0 * t + 0.5f * accel * t * t).coerceIn(startX, targetX)
+                val alpha = (startAlpha * (1f - u * u)).coerceIn(0f, 1f)
+                currentDragOffsetX = x
+                currentWindowAlpha = alpha
+                onDragChanged(x, alpha)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    dismissAnimator = null
+                    if (!dismissCancelledByDetach) {
+                        currentDragOffsetX = targetX
+                        currentWindowAlpha = 0f
+                        onDragChanged(targetX, 0f)
+                        onDismissFinished()
+                    }
+                }
+            })
+            start()
+        }
     }
 
     private fun animateSnapBack() {
@@ -657,5 +775,6 @@ class PlayerOverlayView(
 
     companion object {
         private const val OPTIMISTIC_LIKE_TIMEOUT_MS = 4500L
+        private const val VELOCITY_RING_SIZE = 8
     }
 }
