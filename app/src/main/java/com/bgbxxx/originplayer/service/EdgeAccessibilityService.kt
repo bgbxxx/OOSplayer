@@ -12,9 +12,8 @@ import com.bgbxxx.originplayer.overlay.OverlayWindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.lang.ref.WeakReference
 
-// Live hardware blur via FLAG_BLUR_BEHIND — no screenshots needed
+// Hosts the edge trigger and unified live-blur player overlay without screenshot capture
 class EdgeAccessibilityService : AccessibilityService() {
 
     private var overlayManager: OverlayWindowManager? = null
@@ -22,7 +21,6 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instanceRef = WeakReference(this)
         _isRunning.value = true
         _isLandscape.value =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -41,12 +39,7 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         when (event?.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                event.packageName?.toString()?.let { pkg ->
-                    _foregroundPackage.value = pkg
-                }
-                refreshKeyboardVisibility()
-            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 refreshKeyboardVisibility()
             }
@@ -81,13 +74,10 @@ class EdgeAccessibilityService : AccessibilityService() {
         overlayManager = null
         _isRunning.value = false
         _isKeyboardVisible.value = false
-        if (instanceRef?.get() === this) instanceRef = null
         super.onDestroy()
     }
 
     companion object {
-        private var instanceRef: WeakReference<EdgeAccessibilityService>? = null
-
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
@@ -96,8 +86,5 @@ class EdgeAccessibilityService : AccessibilityService() {
 
         private val _isKeyboardVisible = MutableStateFlow(false)
         val isKeyboardVisible: StateFlow<Boolean> = _isKeyboardVisible.asStateFlow()
-
-        private val _foregroundPackage = MutableStateFlow<String?>(null)
-        val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
     }
 }

@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build-debug:
+  build-release:
     runs-on: ubuntu-latest
 
     steps:
@@ -36,13 +36,40 @@ jobs:
         id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n 1)
-          VERSION="${VERSION:-0.1.0-alpha}"
+          RUN_NUM="${GITHUB_RUN_NUMBER}"
+          VERSION_NAME="1.0.${SHORT_SHA}#${RUN_NUM}"
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "run_number=$RUN_NUM" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Decode private release keystore
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in RELEASE_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required GitHub secret: $var"
+              exit 1
+            fi
+          done
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "${RUNNER_TEMP}/release.jks"
+          chmod 600 "${RUNNER_TEMP}/release.jks"
+          echo "RELEASE_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
 
       - name: Build Release APK (R8 minified)
-        run: gradle assembleRelease -PgitSha="${{ steps.meta.outputs.short_sha }}"
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease \
+            -PgitSha="${{ steps.meta.outputs.short_sha }}" \
+            -PrunNumber="${{ steps.meta.outputs.run_number }}"
 
       - name: Upload PR Release Artifact
         if: github.event_name == 'pull_request'
@@ -56,14 +83,16 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          RUN_NUM: ${{ steps.meta.outputs.run_number }}
           RELEASE_TAG: latest
         run: |
           set -euo pipefail
 
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          VERSIONED_APK="OriginPlayer-${VERSION}-${SHORT_SHA}.apk"
+          # URL-safe filename (avoid '#' fragment in download URLs) while versionName keeps 1.0.<sha>#<run>
+          VERSIONED_APK="OriginPlayer-1.0.${SHORT_SHA}-b${RUN_NUM}.apk"
           LATEST_APK="OriginPlayer_latest.apk"
 
           cp "$APK_SRC" "$VERSIONED_APK"
@@ -75,27 +104,27 @@ jobs:
           git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
           git push -f origin "refs/tags/$RELEASE_TAG"
 
-          # Build concise changelog + machine-readable SHA marker for in-app updater
+          # Build concise changelog + machine-readable metadata for in-app updater
           {
             echo "build_sha: $SHORT_SHA"
+            echo "build_run: $RUN_NUM"
             echo ""
             echo "### Изменения"
             git log -n 8 --pretty=format:'- %s (`%h`)'
             echo ""
           } > release_notes.md
 
-          TITLE="OriginPlayer v${VERSION} (${SHORT_SHA})"
+          TITLE="OriginPlayer v${VERSION_NAME}"
 
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
               "$VERSIONED_APK" \
               "$LATEST_APK" \
-              --prerelease \
+              --latest \
               --title "$TITLE" \
               --notes-file release_notes.md \
               --target "$GITHUB_SHA"
           else
-            # Remove stale .apk assets before uploading fresh ones
             OLD_ASSETS=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' || true)
             for asset in $OLD_ASSETS; do
               if [[ "$asset" == *.apk && "$asset" != "$VERSIONED_APK" && "$asset" != "$LATEST_APK" ]]; then
@@ -105,8 +134,11 @@ jobs:
 
             gh release upload "$RELEASE_TAG" "$VERSIONED_APK" "$LATEST_APK" --clobber
             gh release edit "$RELEASE_TAG" \
-              --prerelease \
+              --prerelease=false \
+              --latest \
               --title "$TITLE" \
               --notes-file release_notes.md \
               --target "$GITHUB_SHA"
           fi
+
+          rm -f "${RUNNER_TEMP}/release.jks"

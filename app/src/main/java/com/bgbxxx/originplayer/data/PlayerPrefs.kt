@@ -12,11 +12,9 @@ data class PlayerSettings(
     val colorSourceMode: ColorSourceMode = ColorSourceMode.ALBUM_ART,
     val customAccentArgb: Int = 0xFFF9B4C7.toInt(),
     val customSurfaceArgb: Int = 0xFF181316.toInt(),
-    val veilAlpha: Int = 96,
     val blurRadiusDp: Int = 22,
     val scaleFactor: Float = 1.0f,
     val allowLandscape: Boolean = false,
-    // edgeGlowEnabled removed
     val triggerWidthDp: Int = 22,
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
@@ -25,8 +23,7 @@ data class PlayerSettings(
 ) {
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
         accentArgb = customAccentArgb,
-        surfaceArgb = customSurfaceArgb,
-        veilAlpha = veilAlpha
+        surfaceArgb = customSurfaceArgb
     )
 }
 
@@ -48,7 +45,6 @@ class PlayerPrefs(context: Context) {
                 .putString(KEY_COLOR_MODE, next.colorSourceMode.name)
                 .putInt(KEY_CUSTOM_ACCENT, next.customAccentArgb)
                 .putInt(KEY_CUSTOM_SURFACE, next.customSurfaceArgb)
-                .putInt(KEY_VEIL_ALPHA, next.veilAlpha)
                 .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
@@ -68,11 +64,9 @@ class PlayerPrefs(context: Context) {
         private const val KEY_COLOR_MODE = "color_mode"
         private const val KEY_CUSTOM_ACCENT = "custom_accent"
         private const val KEY_CUSTOM_SURFACE = "custom_surface"
-        private const val KEY_VEIL_ALPHA = "veil_alpha"
         private const val KEY_BLUR_RADIUS_DP = "blur_radius_dp"
         private const val KEY_SCALE_FACTOR = "scale_factor"
         private const val KEY_ALLOW_LANDSCAPE = "allow_landscape"
-        // KEY_EDGE_GLOW removed
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
@@ -104,7 +98,6 @@ class PlayerPrefs(context: Context) {
                 colorSourceMode = mode,
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
                 customSurfaceArgb = prefs.getInt(KEY_CUSTOM_SURFACE, 0xFF181316.toInt()),
-                veilAlpha = prefs.getInt(KEY_VEIL_ALPHA, 96).coerceIn(0, 220),
                 blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
                 scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),

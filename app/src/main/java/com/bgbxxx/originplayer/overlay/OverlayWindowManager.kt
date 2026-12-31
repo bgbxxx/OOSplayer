@@ -117,7 +117,7 @@ class OverlayWindowManager(
     fun onConfigurationChanged() {
         mainHandler.post {
             if (playerDialog != null) {
-                dismissPlayerOverlay()
+                dismissPlayerOverlay(reapply = false)
             }
             applyAllOverlays()
         }
@@ -129,11 +129,10 @@ class OverlayWindowManager(
             windowManager.removeCrossWindowBlurEnabledListener(blurEnabledListener)
         }
         scope.cancel()
-        dismissPlayerOverlay()
+        dismissPlayerOverlay(reapply = false)
         removeSizePreview()
         removeEdgeTrigger()
         _triggerAttached.value = false
-        _sizePreviewAttached.value = false
     }
 
     private fun queryCrossWindowBlurEnabled(): Boolean =
@@ -196,14 +195,17 @@ class OverlayWindowManager(
             removeSizePreview()
         }
 
-        val liveBlurActive = _crossWindowBlurEnabled.value && computeTargetBlurPx() > 0
+        val targetBlurPx = computeTargetBlurPx()
+        val liveBlurActive = _crossWindowBlurEnabled.value && targetBlurPx > 0
+        playerDialog?.window?.let { win ->
+            runCatching { win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0) }
+        }
         playerOverlayView?.bindState(
             settings = lastSettings,
             session = session,
             liveBlurActive = liveBlurActive
         )
         _triggerAttached.value = edgeTriggerView != null
-        _sizePreviewAttached.value = sizePreviewView != null
 
         mainHandler.removeCallbacks(refreshPreviewRunnable)
         val nextExpiry = listOf(
@@ -382,6 +384,15 @@ class OverlayWindowManager(
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.setCancelable(false)
             dialog.setCanceledOnTouchOutside(false)
+            dialog.setOnDismissListener {
+                if (playerDialog === dialog) {
+                    playerDialog = null
+                    playerOverlayView = null
+                    lastAppliedDragX = Int.MIN_VALUE
+                    lastAppliedDragAlpha = -1f
+                    applyAllOverlays()
+                }
+            }
             dialog.setContentView(overlay)
 
             val win = dialog.window ?: error("Dialog window is null")
@@ -450,14 +461,16 @@ class OverlayWindowManager(
         }
     }
 
-    private fun dismissPlayerOverlay() {
+    private fun dismissPlayerOverlay(reapply: Boolean = true) {
         val dialog = playerDialog ?: return
         playerDialog = null
         playerOverlayView = null
         lastAppliedDragX = Int.MIN_VALUE
         lastAppliedDragAlpha = -1f
         runCatching { dialog.dismiss() }
-        applyAllOverlays()
+        if (reapply) {
+            applyAllOverlays()
+        }
     }
 
     private fun dp(value: Float): Float =
@@ -487,9 +500,6 @@ class OverlayWindowManager(
 
         private val _triggerAttached = MutableStateFlow(false)
         val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()
-
-        private val _sizePreviewAttached = MutableStateFlow(false)
-        val sizePreviewAttached: StateFlow<Boolean> = _sizePreviewAttached.asStateFlow()
 
         private val _crossWindowBlurEnabled = MutableStateFlow(true)
         val crossWindowBlurEnabled: StateFlow<Boolean> = _crossWindowBlurEnabled.asStateFlow()

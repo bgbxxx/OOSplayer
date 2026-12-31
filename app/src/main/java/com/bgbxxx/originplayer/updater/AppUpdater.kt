@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 data class ReleaseInfo(
     val tagName: String,
@@ -28,8 +29,9 @@ object AppUpdater {
     private const val READ_TIMEOUT_MS = 20_000
 
     private val shaBodyRegex = Regex("(?im)^build_sha:\\s*([0-9a-f]{7,40})\\b")
-    private val shaTitleRegex = Regex("\\(([0-9a-f]{7,12})\\)", RegexOption.IGNORE_CASE)
-    private val shaAssetRegex = Regex("-([0-9a-f]{7,12})\\.apk$", RegexOption.IGNORE_CASE)
+    private val runBodyRegex = Regex("(?im)^build_run:\\s*(\\d+)\\b")
+    private val versionTitleRegex = Regex("1\\.0\\.([0-9a-f]{7,12})#(\\d+)", RegexOption.IGNORE_CASE)
+    private val shaAssetRegex = Regex("1\\.0\\.([0-9a-f]{7,12})(?:-b(\\d+))?\\.apk$", RegexOption.IGNORE_CASE)
 
     suspend fun checkLatestRelease(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
@@ -67,6 +69,7 @@ object AppUpdater {
                 var fallbackName = ""
                 var fallbackSize = 0L
                 var assetSha: String? = null
+                var assetRun: Int? = null
 
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
@@ -79,7 +82,8 @@ object AppUpdater {
 
                         val match = shaAssetRegex.find(name)
                         if (match != null) {
-                            assetSha = match.groupValues[1].lowercase()
+                            assetSha = match.groupValues[1].lowercase(Locale.US)
+                            assetRun = match.groupValues.getOrNull(2)?.toIntOrNull()
                             preferredUrl = url
                             preferredName = name
                             preferredSize = size
@@ -98,19 +102,29 @@ object AppUpdater {
                     error("В релизе '$tagName' не найден .apk файл")
                 }
 
-                val remoteSha = shaBodyRegex.find(body)?.groupValues?.get(1)?.take(7)?.lowercase()
+                val titleMatch = versionTitleRegex.find(title)
+                val remoteSha = shaBodyRegex.find(body)?.groupValues?.get(1)?.take(7)?.lowercase(Locale.US)
+                    ?: titleMatch?.groupValues?.get(1)?.take(7)?.lowercase(Locale.US)
                     ?: assetSha?.take(7)
-                    ?: shaTitleRegex.find(title)?.groupValues?.get(1)?.take(7)?.lowercase()
+                val remoteRun = runBodyRegex.find(body)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: titleMatch?.groupValues?.get(2)?.toIntOrNull()
+                    ?: assetRun
 
-                val localSha = BuildConfig.GIT_SHA.trim().take(7).lowercase()
+                val localSha = BuildConfig.GIT_SHA.trim().take(7).lowercase(Locale.US)
                 val updateAvailable = when {
                     remoteSha.isNullOrBlank() -> true
                     localSha.isBlank() || localSha == "local" -> true
-                    else -> remoteSha != localSha
+                    remoteSha != localSha -> true
+                    remoteRun != null && remoteRun > BuildConfig.VERSION_CODE -> true
+                    else -> false
                 }
 
                 val cleanChangelog = body.lines()
-                    .filterNot { it.trim().startsWith("build_sha:", ignoreCase = true) }
+                    .filterNot { line ->
+                        val trimmed = line.trim()
+                        trimmed.startsWith("build_sha:", ignoreCase = true) ||
+                            trimmed.startsWith("build_run:", ignoreCase = true)
+                    }
                     .joinToString("\n")
                     .trim()
 
@@ -130,10 +144,6 @@ object AppUpdater {
         }
     }
 
-    /**
-     * Opens the direct APK URL in the system browser / downloader so the app never needs
-     * REQUEST_INSTALL_PACKAGES (which triggers Play Protect dropper heuristics alongside Accessibility).
-     */
     fun openReleaseDownload(context: Context, release: ReleaseInfo): Result<Unit> = runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -144,6 +154,6 @@ object AppUpdater {
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return ""
         val mb = bytes / (1024.0 * 1024.0)
-        return String.format("%.1f МБ", mb)
+        return String.format(Locale.getDefault(), "%.1f МБ", mb)
     }
 }

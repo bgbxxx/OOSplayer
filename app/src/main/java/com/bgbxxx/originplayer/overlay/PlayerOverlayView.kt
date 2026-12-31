@@ -29,6 +29,7 @@ import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
 import com.bgbxxx.originplayer.theme.PlayerPalette
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -580,7 +581,7 @@ class PlayerOverlayView(
         val totalSec = (ms / 1000L).coerceAtLeast(0L)
         val min = totalSec / 60L
         val sec = totalSec % 60L
-        return "%d:%02d".format(min, sec)
+        return String.format(Locale.US, "%d:%02d", min, sec)
     }
 
     private fun dp(value: Float): Float =

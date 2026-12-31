@@ -3,10 +3,8 @@ package com.bgbxxx.originplayer.media
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
-import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
@@ -15,12 +13,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
-
-data class MediaQueueEntry(
-    val queueId: Long,
-    val title: String,
-    val subtitle: String
-)
 
 data class MediaSessionSnapshot(
     val packageName: String,
@@ -33,14 +25,15 @@ data class MediaSessionSnapshot(
     val durationMs: Long,
     val lastPositionUpdateMs: Long,
     val playbackSpeed: Float,
-    val hasLikeAction: Boolean,
-    val queue: List<MediaQueueEntry>
+    val hasLikeAction: Boolean
 ) {
     fun currentEstimatedPositionMs(): Long {
-        if (!isPlaying) return positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+        if (!isPlaying) {
+            return if (durationMs > 0L) positionMs.coerceIn(0L, durationMs) else positionMs.coerceAtLeast(0L)
+        }
         val elapsed = (SystemClock.elapsedRealtime() - lastPositionUpdateMs).coerceAtLeast(0L)
         val estimated = positionMs + (elapsed * playbackSpeed).toLong()
-        return if (durationMs > 0L) estimated.coerceIn(0L, durationMs) else estimated
+        return if (durationMs > 0L) estimated.coerceIn(0L, durationMs) else estimated.coerceAtLeast(0L)
     }
 }
 
@@ -49,6 +42,7 @@ class MediaHubService : NotificationListenerService() {
     private var mediaSessionManager: MediaSessionManager? = null
     private val trackedControllers = LinkedHashMap<String, MediaController>()
     private val controllerCallbacks = LinkedHashMap<String, MediaController.Callback>()
+    private val appLabelCache = HashMap<String, String>()
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -58,7 +52,6 @@ class MediaHubService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instanceRef = WeakReference(this)
-        _isConnected.value = true
 
         val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
         mediaSessionManager = manager
@@ -73,13 +66,11 @@ class MediaHubService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         cleanupControllers()
-        _isConnected.value = false
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
         cleanupControllers()
-        _isConnected.value = false
         if (instanceRef?.get() === this) instanceRef = null
         super.onDestroy()
     }
@@ -95,6 +86,7 @@ class MediaHubService : NotificationListenerService() {
         }
         trackedControllers.clear()
         controllerCallbacks.clear()
+        appLabelCache.clear()
         _sessions.value = emptyList()
     }
 
@@ -122,7 +114,6 @@ class MediaHubService : NotificationListenerService() {
                 val callback = object : MediaController.Callback() {
                     override fun onMetadataChanged(metadata: MediaMetadata?) = publishSnapshots()
                     override fun onPlaybackStateChanged(state: PlaybackState?) = publishSnapshots()
-                    override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) = publishSnapshots()
                     override fun onSessionDestroyed() {
                         trackedControllers.remove(pkg)
                         controllerCallbacks.remove(pkg)
@@ -147,24 +138,17 @@ class MediaHubService : NotificationListenerService() {
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
 
+            val label = resolveAppLabel(pkg)
             val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
                 ?.takeIf { it.isNotBlank() }
                 ?: "Без названия"
             val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                ?: resolveAppLabel(pkg)
-
-            val queueItems = controller.queue.orEmpty().take(30).map { item ->
-                MediaQueueEntry(
-                    queueId = item.queueId,
-                    title = item.description.title?.toString().orEmpty().ifBlank { "Трек" },
-                    subtitle = item.description.subtitle?.toString().orEmpty()
-                )
-            }
+                ?: label
 
             MediaSessionSnapshot(
                 packageName = pkg,
-                appLabel = resolveAppLabel(pkg),
+                appLabel = label,
                 title = title,
                 artist = artist,
                 albumArt = art,
@@ -173,8 +157,7 @@ class MediaHubService : NotificationListenerService() {
                 durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
                 lastPositionUpdateMs = state?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime(),
                 playbackSpeed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
-                hasLikeAction = findLikeCustomAction(state) != null,
-                queue = queueItems
+                hasLikeAction = findLikeCustomAction(state) != null
             )
         }
 
@@ -186,10 +169,15 @@ class MediaHubService : NotificationListenerService() {
         }
     }
 
-    private fun resolveAppLabel(packageName: String): String = runCatching {
-        val info = packageManager.getApplicationInfo(packageName, 0)
-        packageManager.getApplicationLabel(info).toString()
-    }.getOrDefault(packageName)
+    private fun resolveAppLabel(packageName: String): String {
+        appLabelCache[packageName]?.let { return it }
+        val resolved = runCatching {
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(packageName)
+        appLabelCache[packageName] = resolved
+        return resolved
+    }
 
     private fun findLikeCustomAction(state: PlaybackState?): PlaybackState.CustomAction? {
         val actions = state?.customActions ?: return null
@@ -212,18 +200,11 @@ class MediaHubService : NotificationListenerService() {
     companion object {
         private var instanceRef: WeakReference<MediaHubService>? = null
 
-        private val _isConnected = MutableStateFlow(false)
-        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
-
         private val _sessions = MutableStateFlow<List<MediaSessionSnapshot>>(emptyList())
         val sessions: StateFlow<List<MediaSessionSnapshot>> = _sessions.asStateFlow()
 
         private val _selectedPackage = MutableStateFlow<String?>(null)
         val selectedPackage: StateFlow<String?> = _selectedPackage.asStateFlow()
-
-        fun selectSession(packageName: String) {
-            _selectedPackage.value = packageName
-        }
 
         fun cycleSession() {
             val list = _sessions.value
@@ -252,10 +233,6 @@ class MediaHubService : NotificationListenerService() {
             instanceRef?.get()?.activeController(packageName)?.transportControls?.seekTo(positionMs)
         }
 
-        fun skipToQueueItem(queueId: Long, packageName: String? = null) {
-            instanceRef?.get()?.activeController(packageName)?.transportControls?.skipToQueueItem(queueId)
-        }
-
         fun triggerLike(packageName: String? = null): Boolean {
             val svc = instanceRef?.get() ?: return false
             val controller = svc.activeController(packageName) ?: return false
@@ -263,9 +240,5 @@ class MediaHubService : NotificationListenerService() {
             controller.transportControls.sendCustomAction(action, action.extras)
             return true
         }
-
-        fun loadAppIcon(context: Context, packageName: String): Drawable? = runCatching {
-            context.packageManager.getApplicationIcon(packageName)
-        }.getOrNull()
     }
 }

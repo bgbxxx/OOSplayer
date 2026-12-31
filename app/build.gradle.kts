@@ -12,35 +12,34 @@ android {
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: "local"
+    val runNumber = (project.findProperty("runNumber") as? String)
+        ?.trim()
+        ?.toIntOrNull()
+        ?.coerceAtLeast(1)
+        ?: 1
 
     defaultConfig {
         applicationId = "com.bgbxxx.originplayer"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        versionCode = runNumber
+        versionName = "1.0.$gitSha#$runNumber"
 
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
         buildConfigField("String", "GITHUB_REPO", "\"bgbxxx/OOSplayer\"")
     }
 
     signingConfigs {
-        getByName("debug") {
-            val devKeystore = file("debug.keystore")
-            if (devKeystore.exists()) {
-                storeFile = devKeystore
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
-            }
-        }
         create("release") {
-            val relKeystore = file("originplayer-release.jks")
-            if (relKeystore.exists()) {
-                storeFile = relKeystore
-                storePassword = "originplayer_release_key"
-                keyAlias = "originplayer"
-                keyPassword = "originplayer_release_key"
+            val ksPath = System.getenv("RELEASE_KEYSTORE_PATH")?.trim()
+            val ksPass = System.getenv("RELEASE_STORE_PASSWORD")
+            val ksAlias = System.getenv("RELEASE_KEY_ALIAS")
+            val ksKeyPass = System.getenv("RELEASE_KEY_PASSWORD")
+            if (!ksPath.isNullOrEmpty() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
             }
         }
     }
@@ -49,7 +48,12 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            val releaseSigning = signingConfigs.getByName("release")
+            signingConfig = if (releaseSigning.storeFile != null) {
+                releaseSigning
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -95,5 +99,4 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    // Crisp MD3E vectors live in res/drawable/ic_md3_*.xml (no 35MB material-icons-extended)
 }

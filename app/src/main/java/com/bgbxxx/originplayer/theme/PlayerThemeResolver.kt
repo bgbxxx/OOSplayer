@@ -13,8 +13,7 @@ enum class ColorSourceMode {
 
 data class CustomColorConfig(
     val accentArgb: Int = 0xFFF9B4C7.toInt(),
-    val surfaceArgb: Int = 0xFF181316.toInt(),
-    val veilAlpha: Int = 96
+    val surfaceArgb: Int = 0xFF181316.toInt()
 )
 
 data class PlayerPalette(
@@ -23,12 +22,21 @@ data class PlayerPalette(
     val accentArgb: Int,
     val onAccentArgb: Int,
     val onSurfaceArgb: Int,
-    val onSurfaceMutedArgb: Int,
-    val veilArgb: Int,
-    val veilAlpha: Int = 96
+    val onSurfaceMutedArgb: Int
 )
 
 object PlayerThemeResolver {
+
+    private data class AlbumArtCacheKey(
+        val identityHash: Int,
+        val generationId: Int,
+        val width: Int,
+        val height: Int
+    )
+
+    private val cacheLock = Any()
+    private var lastArtKey: AlbumArtCacheKey? = null
+    private var lastArtPalette: PlayerPalette? = null
 
     fun resolve(
         context: Context,
@@ -36,14 +44,26 @@ object PlayerThemeResolver {
         albumArt: Bitmap?,
         custom: CustomColorConfig
     ): PlayerPalette = when (mode) {
-        ColorSourceMode.ALBUM_ART -> fromAlbumArt(albumArt, custom.veilAlpha) ?: fromCustom(custom)
-        ColorSourceMode.WALLPAPER -> fromWallpaper(context, custom.veilAlpha) ?: fromCustom(custom)
+        ColorSourceMode.ALBUM_ART -> fromAlbumArt(albumArt) ?: fromCustom(custom)
+        ColorSourceMode.WALLPAPER -> fromWallpaper(context) ?: fromCustom(custom)
         ColorSourceMode.CUSTOM -> fromCustom(custom)
     }
 
-    private fun fromAlbumArt(bitmap: Bitmap?, veilAlpha: Int): PlayerPalette? {
+    private fun fromAlbumArt(bitmap: Bitmap?): PlayerPalette? {
         if (bitmap == null || bitmap.isRecycled) return null
-        return runCatching {
+        val key = AlbumArtCacheKey(
+            identityHash = System.identityHashCode(bitmap),
+            generationId = bitmap.generationId,
+            width = bitmap.width,
+            height = bitmap.height
+        )
+        synchronized(cacheLock) {
+            if (lastArtKey == key && lastArtPalette != null) {
+                return lastArtPalette
+            }
+        }
+
+        val computed = runCatching {
             val softwareCopy = if (bitmap.config == Bitmap.Config.HARDWARE) {
                 bitmap.copy(Bitmap.Config.ARGB_8888, false)
             } else {
@@ -60,28 +80,35 @@ object PlayerThemeResolver {
                 val darkTint = palette.getDarkMutedColor(
                     palette.getDarkVibrantColor(0xFF181316.toInt())
                 )
-                buildMd3eDarkPalette(seedAccent, darkTint, veilAlpha)
+                buildMd3eDarkPalette(seedAccent, darkTint)
             } finally {
                 softwareCopy?.recycle()
             }
         }.getOrNull()
+
+        if (computed != null) {
+            synchronized(cacheLock) {
+                lastArtKey = key
+                lastArtPalette = computed
+            }
+        }
+        return computed
     }
 
-    private fun fromWallpaper(context: Context, veilAlpha: Int): PlayerPalette? {
+    private fun fromWallpaper(context: Context): PlayerPalette? {
         return runCatching {
             val accent = context.getColor(android.R.color.system_accent1_200)
             val surface = context.getColor(android.R.color.system_neutral1_900)
-            buildMd3eDarkPalette(accent, surface, veilAlpha)
+            buildMd3eDarkPalette(accent, surface)
         }.getOrNull()
     }
 
     private fun fromCustom(config: CustomColorConfig): PlayerPalette =
-        buildMd3eDarkPalette(config.accentArgb, config.surfaceArgb, config.veilAlpha)
+        buildMd3eDarkPalette(config.accentArgb, config.surfaceArgb)
 
     private fun buildMd3eDarkPalette(
         accentArgb: Int,
-        baseDarkArgb: Int,
-        veilAlpha: Int
+        baseDarkArgb: Int
     ): PlayerPalette {
         val deepSurface = ColorUtils.blendARGB(0xFF121012.toInt(), baseDarkArgb, 0.28f)
         val pillSurface = ColorUtils.blendARGB(0xFF221E22.toInt(), accentArgb, 0.14f)
@@ -97,9 +124,7 @@ object PlayerThemeResolver {
             accentArgb = accentArgb,
             onAccentArgb = onAccent,
             onSurfaceArgb = 0xFFF6EEF0.toInt(),
-            onSurfaceMutedArgb = 0xFFBBAEB3.toInt(),
-            veilArgb = deepSurface,
-            veilAlpha = veilAlpha.coerceIn(0, 220)
+            onSurfaceMutedArgb = 0xFFBBAEB3.toInt()
         )
     }
 }

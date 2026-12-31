@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -53,7 +54,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,15 +137,15 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val settings by prefs.settings.collectAsState()
-    val sessions by MediaHubService.sessions.collectAsState()
-    val selectedPkg by MediaHubService.selectedPackage.collectAsState()
-    val a11yRunning by EdgeAccessibilityService.isRunning.collectAsState()
-    val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsState()
-    val triggerAttached by OverlayWindowManager.triggerAttached.collectAsState()
-    val crossWindowBlurEnabled by OverlayWindowManager.crossWindowBlurEnabled.collectAsState()
-    val overlayError by OverlayWindowManager.lastError.collectAsState()
-    val previewState by OverlayPreviewBus.state.collectAsState()
+    val settings by prefs.settings.collectAsStateWithLifecycle()
+    val sessions by MediaHubService.sessions.collectAsStateWithLifecycle()
+    val selectedPkg by MediaHubService.selectedPackage.collectAsStateWithLifecycle()
+    val a11yRunning by EdgeAccessibilityService.isRunning.collectAsStateWithLifecycle()
+    val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsStateWithLifecycle()
+    val triggerAttached by OverlayWindowManager.triggerAttached.collectAsStateWithLifecycle()
+    val crossWindowBlurEnabled by OverlayWindowManager.crossWindowBlurEnabled.collectAsStateWithLifecycle()
+    val overlayError by OverlayWindowManager.lastError.collectAsStateWithLifecycle()
+    val previewState by OverlayPreviewBus.state.collectAsStateWithLifecycle()
 
     val coroutineScope = rememberCoroutineScope()
     var permissions by remember { mutableStateOf(readPermissionState(context)) }
@@ -223,6 +224,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -380,7 +382,7 @@ private fun AppUpdateCard(
     onCheckClick: () -> Unit,
     onDownloadClick: (ReleaseInfo) -> Unit
 ) {
-    val currentLabel = "v${BuildConfig.VERSION_NAME} • ${BuildConfig.GIT_SHA}"
+    val currentLabel = "v${BuildConfig.VERSION_NAME}"
 
     Surface(
         shape = RoundedCornerShape(28.dp),
@@ -750,7 +752,7 @@ private fun ColorSettingsCard(
                 }
 
                 Text(
-                    text = "Подложка и вуаль",
+                    text = "Фон карточки",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
