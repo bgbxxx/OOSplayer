@@ -91,12 +91,12 @@ jobs:
           set -euo pipefail
 
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          # URL-safe filename (avoid '#' fragment in download URLs) while versionName keeps 1.0.<sha>#<run>
+          # URL-safe filenames (avoid '#' fragment in download URLs) while versionName keeps 1.0.<sha>#<run>
           VERSIONED_APK="OriginPlayer-1.0.${SHORT_SHA}-b${RUN_NUM}.apk"
-          LATEST_APK="OriginPlayer_latest.apk"
+          SRC_ZIP="OriginPlayer-1.0.${SHORT_SHA}-b${RUN_NUM}-src.zip"
 
           cp "$APK_SRC" "$VERSIONED_APK"
-          cp "$APK_SRC" "$LATEST_APK"
+          git archive --format=zip --prefix="OriginPlayer-1.0.${SHORT_SHA}-b${RUN_NUM}/" -o "$SRC_ZIP" "$GITHUB_SHA"
 
           # Move rolling tag to current commit
           git config user.name "github-actions[bot]"
@@ -119,7 +119,7 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
               "$VERSIONED_APK" \
-              "$LATEST_APK" \
+              "$SRC_ZIP" \
               --latest \
               --title "$TITLE" \
               --notes-file release_notes.md \
@@ -127,12 +127,12 @@ jobs:
           else
             OLD_ASSETS=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' || true)
             for asset in $OLD_ASSETS; do
-              if [[ "$asset" == *.apk && "$asset" != "$VERSIONED_APK" && "$asset" != "$LATEST_APK" ]]; then
+              if [[ ("$asset" == *.apk || "$asset" == *.zip) && "$asset" != "$VERSIONED_APK" && "$asset" != "$SRC_ZIP" ]]; then
                 gh release delete-asset "$RELEASE_TAG" "$asset" -y || true
               fi
             done
 
-            gh release upload "$RELEASE_TAG" "$VERSIONED_APK" "$LATEST_APK" --clobber
+            gh release upload "$RELEASE_TAG" "$VERSIONED_APK" "$SRC_ZIP" --clobber
             gh release edit "$RELEASE_TAG" \
               --prerelease=false \
               --latest \

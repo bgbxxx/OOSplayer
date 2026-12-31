@@ -16,9 +16,8 @@
 * **Rolling-обновления:** встроенная проверка актуальной сборки через GitHub Releases API с переходом на прямую загрузку `.apk`.
 
 ## Скачать
-Актуальная релизная сборка всегда доступна на странице релизов:
-* [Скачать `OriginPlayer_latest.apk`](https://github.com/bgbxxx/OOSplayer/releases/download/latest/OriginPlayer_latest.apk)
-* [Все файлы и список изменений (Releases)](https://github.com/bgbxxx/OOSplayer/releases/tag/latest)
+Актуальный APK и архив с исходным кодом всегда доступны на странице последнего релиза:
+* [Скачать последний релиз (APK + исходники `.zip`)](https://github.com/bgbxxx/OOSplayer/releases/latest)
 
 ## Требования и настройка (OriginOS / Android 12+)
 1. Установите APK и откройте **OriginPlayer**.
