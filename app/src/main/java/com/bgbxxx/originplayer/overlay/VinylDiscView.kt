@@ -1,0 +1,173 @@
+package com.bgbxxx.originplayer.overlay
+
+import android.animation.ObjectAnimator
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.Paint
+import android.util.TypedValue
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.core.graphics.ColorUtils
+import com.bgbxxx.originplayer.R
+
+/**
+ * Circular rotating vinyl record view for PlayerCardStyle.VINYL.
+ * Smoothly rotates while playing and freezes cleanly on pause or detach.
+ */
+class VinylDiscView(context: Context) : FrameLayout(context) {
+
+    private val artView = ImageView(context)
+    private val placeholderIcon = ImageView(context)
+    private val grooveOverlay = GrooveOverlayView(context)
+
+    private var spinAnimator: ObjectAnimator? = null
+    private var playing: Boolean = false
+    private var lastArtIdentity: Long = 0L
+
+    init {
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val size = minOf(view.width, view.height)
+                val left = (view.width - size) / 2
+                val top = (view.height - size) / 2
+                outline.setOval(left, top, left + size, top + size)
+            }
+        }
+
+        artView.scaleType = ImageView.ScaleType.CENTER_CROP
+        addView(artView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        placeholderIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        placeholderIcon.setImageResource(R.drawable.ic_md3_music_note)
+        val pad = dp(18f).toInt()
+        placeholderIcon.setPadding(pad, pad, pad, pad)
+        addView(placeholderIcon, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        addView(grooveOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun setColors(accentArgb: Int, surfacePillArgb: Int) {
+        setBackgroundColor(surfacePillArgb)
+        placeholderIcon.imageTintList =
+            android.content.res.ColorStateList.valueOf(ColorUtils.setAlphaComponent(accentArgb, 190))
+        grooveOverlay.setColors(accentArgb, surfacePillArgb)
+    }
+
+    fun setAlbumArt(bitmap: Bitmap?) {
+        val nextId = if (bitmap != null && !bitmap.isRecycled) {
+            (System.identityHashCode(bitmap).toLong() shl 32) xor bitmap.generationId.toLong()
+        } else {
+            0L
+        }
+        if (nextId == lastArtIdentity &&
+            ((bitmap != null && artView.visibility == View.VISIBLE) ||
+                (bitmap == null && placeholderIcon.visibility == View.VISIBLE))
+        ) {
+            return
+        }
+        lastArtIdentity = nextId
+        if (bitmap != null && !bitmap.isRecycled) {
+            artView.setImageBitmap(bitmap)
+            artView.visibility = View.VISIBLE
+            placeholderIcon.visibility = View.GONE
+        } else {
+            artView.setImageDrawable(null)
+            artView.visibility = View.GONE
+            placeholderIcon.visibility = View.VISIBLE
+        }
+    }
+
+    fun setPlaying(isPlaying: Boolean) {
+        if (playing == isPlaying && (spinAnimator != null) == isPlaying) return
+        playing = isPlaying
+        syncSpinAnimator()
+    }
+
+    private fun syncSpinAnimator() {
+        if (!isAttachedToWindow || !playing) {
+            spinAnimator?.pause()
+            if (!isAttachedToWindow) {
+                spinAnimator?.cancel()
+                spinAnimator = null
+            }
+            return
+        }
+        val existing = spinAnimator
+        if (existing == null) {
+            spinAnimator = ObjectAnimator.ofFloat(this, View.ROTATION, rotation, rotation + 360f).apply {
+                duration = 11_000L
+                repeatCount = ObjectAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                start()
+            }
+        } else if (existing.isPaused) {
+            existing.resume()
+        } else if (!existing.isRunning) {
+            existing.start()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncSpinAnimator()
+    }
+
+    override fun onDetachedFromWindow() {
+        spinAnimator?.cancel()
+        spinAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
+    private class GrooveOverlayView(context: Context) : View(context) {
+        private val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(0xFF0A080A.toInt(), 210)
+        }
+        private val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 32)
+        }
+        private val spindleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF181316.toInt()
+        }
+        private val spindleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFF9B4C7.toInt()
+        }
+
+        fun setColors(accentArgb: Int, surfacePillArgb: Int) {
+            spindleRingPaint.color = ColorUtils.blendARGB(surfacePillArgb, Color.BLACK, 0.55f)
+            spindleDotPaint.color = ColorUtils.setAlphaComponent(accentArgb, 225)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val size = minOf(width, height).toFloat()
+            if (size <= 2f) return
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = size / 2f
+
+            outerRimPaint.strokeWidth = size * 0.085f
+            canvas.drawCircle(cx, cy, r - outerRimPaint.strokeWidth / 2f, outerRimPaint)
+
+            groovePaint.strokeWidth = (size * 0.012f).coerceAtLeast(1f)
+            canvas.drawCircle(cx, cy, r * 0.84f, groovePaint)
+            canvas.drawCircle(cx, cy, r * 0.72f, groovePaint)
+
+            canvas.drawCircle(cx, cy, r * 0.21f, spindleRingPaint)
+            canvas.drawCircle(cx, cy, r * 0.095f, spindleDotPaint)
+        }
+    }
+}

@@ -13,11 +13,27 @@ enum class EdgeSide {
     LEFT
 }
 
+enum class PlayerCardStyle {
+    COMPACT,
+    ORIGIN_CARD,
+    ARTWORK_GLASS,
+    VINYL,
+    MINI_PILL
+}
+
+enum class BlurFallbackMode {
+    DIM,
+    ALBUM_AMBIENT,
+    SCREENSHOT_BLUR
+}
+
 data class PlayerSettings(
     val colorSourceMode: ColorSourceMode = ColorSourceMode.ALBUM_ART,
     val customAccentArgb: Int = 0xFFF9B4C7.toInt(),
     val customSurfaceArgb: Int = 0xFF181316.toInt(),
+    val cardStyle: PlayerCardStyle = PlayerCardStyle.COMPACT,
     val blurRadiusDp: Int = 22,
+    val blurFallbackMode: BlurFallbackMode = BlurFallbackMode.DIM,
     val scaleFactor: Float = 1.0f,
     val allowLandscape: Boolean = false,
     val edgeSide: EdgeSide = EdgeSide.RIGHT,
@@ -29,6 +45,7 @@ data class PlayerSettings(
     val edgeIndicatorWave: Boolean = false,
     val autoHideSeconds: Int = 0,
     val hideOnKeyboard: Boolean = true,
+    val blockOnLockscreen: Boolean = false,
     val overlayPaused: Boolean = false
 ) {
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
@@ -55,7 +72,9 @@ class PlayerPrefs(context: Context) {
                 .putString(KEY_COLOR_MODE, next.colorSourceMode.name)
                 .putInt(KEY_CUSTOM_ACCENT, next.customAccentArgb)
                 .putInt(KEY_CUSTOM_SURFACE, next.customSurfaceArgb)
+                .putString(KEY_CARD_STYLE, next.cardStyle.name)
                 .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
+                .putString(KEY_BLUR_FALLBACK_MODE, next.blurFallbackMode.name)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
                 .putString(KEY_EDGE_SIDE, next.edgeSide.name)
@@ -67,6 +86,7 @@ class PlayerPrefs(context: Context) {
                 .putBoolean(KEY_EDGE_INDICATOR_WAVE, next.edgeIndicatorWave)
                 .putInt(KEY_AUTO_HIDE_SECONDS, next.autoHideSeconds.coerceIn(0, 30))
                 .putBoolean(KEY_HIDE_ON_KEYBOARD, next.hideOnKeyboard)
+                .putBoolean(KEY_BLOCK_ON_LOCKSCREEN, next.blockOnLockscreen)
                 .putBoolean(KEY_OVERLAY_PAUSED, next.overlayPaused)
                 .apply()
             next
@@ -79,7 +99,9 @@ class PlayerPrefs(context: Context) {
         private const val KEY_COLOR_MODE = "color_mode"
         private const val KEY_CUSTOM_ACCENT = "custom_accent"
         private const val KEY_CUSTOM_SURFACE = "custom_surface"
+        private const val KEY_CARD_STYLE = "card_style"
         private const val KEY_BLUR_RADIUS_DP = "blur_radius_dp"
+        private const val KEY_BLUR_FALLBACK_MODE = "blur_fallback_mode"
         private const val KEY_SCALE_FACTOR = "scale_factor"
         private const val KEY_ALLOW_LANDSCAPE = "allow_landscape"
         private const val KEY_EDGE_SIDE = "edge_side"
@@ -91,6 +113,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_EDGE_INDICATOR_WAVE = "edge_indicator_wave"
         private const val KEY_AUTO_HIDE_SECONDS = "auto_hide_seconds"
         private const val KEY_HIDE_ON_KEYBOARD = "hide_on_keyboard"
+        private const val KEY_BLOCK_ON_LOCKSCREEN = "block_on_lockscreen"
         private const val KEY_OVERLAY_PAUSED = "overlay_paused"
 
         private val LOCK = Any()
@@ -114,6 +137,12 @@ class PlayerPrefs(context: Context) {
             val modeName = prefs.getString(KEY_COLOR_MODE, ColorSourceMode.ALBUM_ART.name)
             val mode = runCatching { ColorSourceMode.valueOf(modeName ?: "") }
                 .getOrDefault(ColorSourceMode.ALBUM_ART)
+            val styleName = prefs.getString(KEY_CARD_STYLE, PlayerCardStyle.COMPACT.name)
+            val cardStyle = runCatching { PlayerCardStyle.valueOf(styleName ?: "") }
+                .getOrDefault(PlayerCardStyle.COMPACT)
+            val fallbackName = prefs.getString(KEY_BLUR_FALLBACK_MODE, BlurFallbackMode.DIM.name)
+            val blurFallback = runCatching { BlurFallbackMode.valueOf(fallbackName ?: "") }
+                .getOrDefault(BlurFallbackMode.DIM)
             val edgeName = prefs.getString(KEY_EDGE_SIDE, EdgeSide.RIGHT.name)
             val edgeSide = runCatching { EdgeSide.valueOf(edgeName ?: "") }
                 .getOrDefault(EdgeSide.RIGHT)
@@ -121,7 +150,9 @@ class PlayerPrefs(context: Context) {
                 colorSourceMode = mode,
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
                 customSurfaceArgb = prefs.getInt(KEY_CUSTOM_SURFACE, 0xFF181316.toInt()),
+                cardStyle = cardStyle,
                 blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
+                blurFallbackMode = blurFallback,
                 scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),
                 edgeSide = edgeSide,
@@ -133,6 +164,7 @@ class PlayerPrefs(context: Context) {
                 edgeIndicatorWave = prefs.getBoolean(KEY_EDGE_INDICATOR_WAVE, false),
                 autoHideSeconds = prefs.getInt(KEY_AUTO_HIDE_SECONDS, 0).coerceIn(0, 30),
                 hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true),
+                blockOnLockscreen = prefs.getBoolean(KEY_BLOCK_ON_LOCKSCREEN, false),
                 overlayPaused = prefs.getBoolean(KEY_OVERLAY_PAUSED, false)
             )
         }

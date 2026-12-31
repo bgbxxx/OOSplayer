@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,7 +76,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bgbxxx.originplayer.BuildConfig
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.BlurFallbackMode
 import com.bgbxxx.originplayer.data.EdgeSide
+import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
@@ -326,6 +330,13 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onResumeOverlayClick = {
                             prefs.update { it.copy(overlayPaused = false) }
                         },
+                        onCardStyleChange = { style ->
+                            prefs.update { it.copy(cardStyle = style) }
+                            OverlayPreviewBus.pulseWindowSize()
+                        },
+                        onBlurFallbackModeChange = { mode ->
+                            prefs.update { it.copy(blurFallbackMode = mode) }
+                        },
                         onEdgeSideChange = { side ->
                             prefs.update { it.copy(edgeSide = side) }
                             OverlayPreviewBus.pulseGestureZone()
@@ -349,6 +360,9 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         },
                         onEdgeIndicatorWaveToggle = { enabled ->
                             prefs.update { it.copy(edgeIndicatorWave = enabled) }
+                        },
+                        onBlockOnLockscreenToggle = { enabled ->
+                            prefs.update { it.copy(blockOnLockscreen = enabled) }
                         },
                         onHideOnKeyboardToggle = { enabled ->
                             prefs.update { it.copy(hideOnKeyboard = enabled) }
@@ -815,6 +829,8 @@ private fun LayoutSettingsCard(
     gestureZonePreviewPinned: Boolean,
     windowSizePreviewPinned: Boolean,
     onResumeOverlayClick: () -> Unit,
+    onCardStyleChange: (PlayerCardStyle) -> Unit,
+    onBlurFallbackModeChange: (BlurFallbackMode) -> Unit,
     onEdgeSideChange: (EdgeSide) -> Unit,
     onScaleChange: (Float) -> Unit,
     onBlurRadiusChange: (Int) -> Unit,
@@ -823,6 +839,7 @@ private fun LayoutSettingsCard(
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
     onEdgeIndicatorAlphaChange: (Float) -> Unit,
     onEdgeIndicatorWaveToggle: (Boolean) -> Unit,
+    onBlockOnLockscreenToggle: (Boolean) -> Unit,
     onHideOnKeyboardToggle: (Boolean) -> Unit,
     onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
@@ -831,8 +848,9 @@ private fun LayoutSettingsCard(
     onWindowSizePreviewToggle: (Boolean) -> Unit,
     onTestOverlayClick: () -> Unit
 ) {
-    val portraitW = (PlayerOverlayGeometry.PORTRAIT_BASE_WIDTH_DP * settings.scaleFactor).roundToInt()
-    val portraitH = (PlayerOverlayGeometry.PORTRAIT_BASE_HEIGHT_DP * settings.scaleFactor).roundToInt()
+    val (baseW, baseH) = PlayerOverlayGeometry.basePortraitSizeDp(settings.cardStyle)
+    val portraitW = (baseW * settings.scaleFactor).roundToInt()
+    val portraitH = (baseH * settings.scaleFactor).roundToInt()
 
     Surface(
         shape = RoundedCornerShape(28.dp),
@@ -909,6 +927,36 @@ private fun LayoutSettingsCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFFFB4AB)
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.card_style_label),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val styles = listOf(
+                        PlayerCardStyle.COMPACT to stringResource(R.string.style_compact),
+                        PlayerCardStyle.ORIGIN_CARD to stringResource(R.string.style_origin_card),
+                        PlayerCardStyle.ARTWORK_GLASS to stringResource(R.string.style_artwork_glass),
+                        PlayerCardStyle.VINYL to stringResource(R.string.style_vinyl),
+                        PlayerCardStyle.MINI_PILL to stringResource(R.string.style_mini_pill)
+                    )
+                    styles.forEach { (style, label) ->
+                        FilterChip(
+                            selected = settings.cardStyle == style,
+                            onClick = { onCardStyleChange(style) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent,
+                                selectedLabelColor = onAccent
+                            )
+                        )
+                    }
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1014,6 +1062,42 @@ private fun LayoutSettingsCard(
                     valueRange = 0f..40f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.fallback_blur_label),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = stringResource(
+                        if (crossWindowBlurEnabled) R.string.fallback_blur_hint_active
+                        else R.string.fallback_blur_hint_used
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val modes = listOf(
+                        BlurFallbackMode.DIM to stringResource(R.string.fallback_dim),
+                        BlurFallbackMode.ALBUM_AMBIENT to stringResource(R.string.fallback_album),
+                        BlurFallbackMode.SCREENSHOT_BLUR to stringResource(R.string.fallback_screenshot)
+                    )
+                    modes.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.blurFallbackMode == mode,
+                            onClick = { onBlurFallbackModeChange(mode) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent,
+                                selectedLabelColor = onAccent
+                            )
+                        )
+                    }
+                }
             }
 
             Column {
@@ -1149,6 +1233,28 @@ private fun LayoutSettingsCard(
                         )
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.block_lockscreen_title), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(R.string.block_lockscreen_sub),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.blockOnLockscreen,
+                    onCheckedChange = onBlockOnLockscreenToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accent
+                    )
+                )
             }
 
             Row(

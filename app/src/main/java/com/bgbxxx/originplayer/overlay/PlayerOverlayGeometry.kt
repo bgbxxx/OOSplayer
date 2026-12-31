@@ -2,6 +2,7 @@ package com.bgbxxx.originplayer.overlay
 
 import android.graphics.RectF
 import com.bgbxxx.originplayer.data.EdgeSide
+import com.bgbxxx.originplayer.data.PlayerCardStyle
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -11,7 +12,8 @@ data class OverlayLayoutSpec(
     val heightDp: Int,
     val scaleFactor: Float,
     val isLandscape: Boolean,
-    val edgeSide: EdgeSide = EdgeSide.RIGHT
+    val edgeSide: EdgeSide = EdgeSide.RIGHT,
+    val cardStyle: PlayerCardStyle = PlayerCardStyle.COMPACT
 )
 
 object PlayerOverlayGeometry {
@@ -19,8 +21,21 @@ object PlayerOverlayGeometry {
     const val PORTRAIT_BASE_WIDTH_DP = 304f
     const val PORTRAIT_BASE_HEIGHT_DP = 212f
 
-    const val LANDSCAPE_BASE_WIDTH_DP = 276f
-    const val LANDSCAPE_BASE_HEIGHT_DP = 236f
+    fun basePortraitSizeDp(style: PlayerCardStyle): Pair<Float, Float> = when (style) {
+        PlayerCardStyle.COMPACT -> 304f to 212f
+        PlayerCardStyle.ORIGIN_CARD -> 308f to 442f
+        PlayerCardStyle.ARTWORK_GLASS -> 304f to 220f
+        PlayerCardStyle.VINYL -> 316f to 200f
+        PlayerCardStyle.MINI_PILL -> 332f to 92f
+    }
+
+    fun baseLandscapeSizeDp(style: PlayerCardStyle): Pair<Float, Float> = when (style) {
+        PlayerCardStyle.COMPACT -> 276f to 236f
+        PlayerCardStyle.ORIGIN_CARD -> 468f to 256f
+        PlayerCardStyle.ARTWORK_GLASS -> 276f to 236f
+        PlayerCardStyle.VINYL -> 288f to 244f
+        PlayerCardStyle.MINI_PILL -> 300f to 96f
+    }
 
     fun compute(
         screenWidthPx: Int,
@@ -29,7 +44,8 @@ object PlayerOverlayGeometry {
         bottomInsetPx: Int,
         scaleFactor: Float,
         isLandscape: Boolean,
-        edgeSide: EdgeSide = EdgeSide.RIGHT
+        edgeSide: EdgeSide = EdgeSide.RIGHT,
+        cardStyle: PlayerCardStyle = PlayerCardStyle.COMPACT
     ): OverlayLayoutSpec {
         val safeDensity = density.coerceAtLeast(1f)
         val screenW = screenWidthPx.coerceAtLeast(1).toFloat()
@@ -37,19 +53,36 @@ object PlayerOverlayGeometry {
         val screenWDp = screenW / safeDensity
         val screenHDp = screenH / safeDensity
         val scale = scaleFactor.coerceIn(0.75f, 1.25f)
+        val bottomInsetDp = bottomInsetPx / safeDensity
 
         val widthDp: Float
         val heightDp: Float
+        val leftPx: Float
+        val topPx: Float
         val rightPx: Float
         val bottomPx: Float
-        val topPx: Float
-        val leftPx: Float
 
-        if (isLandscape) {
-            val bottomInsetDp = bottomInsetPx / safeDensity
-            widthDp = (LANDSCAPE_BASE_WIDTH_DP * scale).coerceIn(210f, screenWDp * 0.44f)
-            heightDp = (LANDSCAPE_BASE_HEIGHT_DP * scale)
-                .coerceIn(170f, (screenHDp - bottomInsetDp - 28f).coerceAtLeast(170f))
+        if (cardStyle == PlayerCardStyle.ORIGIN_CARD) {
+            if (isLandscape) {
+                val (bw, bh) = baseLandscapeSizeDp(cardStyle)
+                widthDp = (bw * scale).coerceIn(330f, (screenWDp - 36f).coerceAtLeast(330f))
+                heightDp = (bh * scale).coerceIn(196f, (screenHDp - bottomInsetDp - 24f).coerceAtLeast(196f))
+            } else {
+                val (bw, bh) = basePortraitSizeDp(cardStyle)
+                widthDp = (bw * scale).coerceIn(244f, (screenWDp - 28f).coerceAtLeast(244f))
+                heightDp = (bh * scale).coerceIn(330f, (screenHDp - bottomInsetDp - 56f).coerceAtLeast(330f))
+            }
+            val wPx = widthDp * safeDensity
+            val hPx = heightDp * safeDensity
+            leftPx = ((screenW - wPx) / 2f).coerceAtLeast(12f * safeDensity)
+            rightPx = (leftPx + wPx).coerceAtMost(screenW - 12f * safeDensity)
+            topPx = (((screenH - bottomInsetPx) - hPx) / 2f).coerceAtLeast(24f * safeDensity)
+            bottomPx = (topPx + hPx).coerceAtMost(screenH - 12f * safeDensity)
+        } else if (isLandscape) {
+            val (bw, bh) = baseLandscapeSizeDp(cardStyle)
+            val minH = if (cardStyle == PlayerCardStyle.MINI_PILL) 76f else 170f
+            widthDp = (bw * scale).coerceIn(210f, (screenWDp * 0.48f).coerceAtLeast(210f))
+            heightDp = (bh * scale).coerceIn(minH, (screenHDp - bottomInsetDp - 28f).coerceAtLeast(minH))
 
             val wPx = widthDp * safeDensity
             val hPx = heightDp * safeDensity
@@ -63,8 +96,10 @@ object PlayerOverlayGeometry {
             topPx = ((screenH - hPx) / 2f).coerceAtLeast(16f * safeDensity)
             bottomPx = (topPx + hPx).coerceAtMost(screenH - 12f * safeDensity)
         } else {
-            widthDp = (PORTRAIT_BASE_WIDTH_DP * scale).coerceIn(228f, screenWDp - 24f)
-            heightDp = (PORTRAIT_BASE_HEIGHT_DP * scale).coerceIn(164f, screenHDp * 0.62f)
+            val (bw, bh) = basePortraitSizeDp(cardStyle)
+            val minH = if (cardStyle == PlayerCardStyle.MINI_PILL) 74f else 160f
+            widthDp = (bw * scale).coerceIn(228f, (screenWDp - 20f).coerceAtLeast(228f))
+            heightDp = (bh * scale).coerceIn(minH, (screenHDp * 0.62f).coerceAtLeast(minH))
 
             val wPx = widthDp * safeDensity
             val hPx = heightDp * safeDensity
@@ -86,7 +121,8 @@ object PlayerOverlayGeometry {
             heightDp = heightDp.roundToInt(),
             scaleFactor = scale,
             isLandscape = isLandscape,
-            edgeSide = edgeSide
+            edgeSide = edgeSide,
+            cardStyle = cardStyle
         )
     }
 }

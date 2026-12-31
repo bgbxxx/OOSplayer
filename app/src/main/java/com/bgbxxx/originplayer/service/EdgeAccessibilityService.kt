@@ -3,7 +3,9 @@ package com.bgbxxx.originplayer.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -13,7 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-// Hosts the edge trigger and unified live-blur player overlay without screenshot capture
+// Hosts the edge trigger and unified live-blur player overlay
 class EdgeAccessibilityService : AccessibilityService() {
 
     private var overlayManager: OverlayWindowManager? = null
@@ -44,6 +46,39 @@ class EdgeAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 refreshKeyboardVisibility()
             }
+        }
+    }
+
+    /**
+     * RAM-only screen capture strictly used when system cross-window blur is unavailable
+     * AND the user explicitly enabled BlurFallbackMode.SCREENSHOT_BLUR.
+     * Never writes to disk; caller recycles the returned Bitmap on overlay dismiss.
+     */
+    fun captureScreenForBlur(onResult: (Bitmap?) -> Unit) {
+        runCatching {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val buffer = screenshot.hardwareBuffer
+                        val bitmap = try {
+                            Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                        } catch (_: Throwable) {
+                            null
+                        } finally {
+                            runCatching { buffer.close() }
+                        }
+                        onResult(bitmap)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onResult(null)
+                    }
+                }
+            )
+        }.onFailure {
+            onResult(null)
         }
     }
 

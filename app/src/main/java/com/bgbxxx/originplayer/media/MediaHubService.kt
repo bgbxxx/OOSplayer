@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
 import android.media.Rating
 import android.media.session.MediaController
@@ -446,6 +447,7 @@ class MediaHubService : NotificationListenerService() {
         )
 
         private var instanceRef: WeakReference<MediaHubService>? = null
+        private val appIconCache = LinkedHashMap<String, Drawable>(16, 0.75f, true)
 
         private val _sessions = MutableStateFlow<List<MediaSessionSnapshot>>(emptyList())
         val sessions: StateFlow<List<MediaSessionSnapshot>> = _sessions.asStateFlow()
@@ -484,6 +486,24 @@ class MediaHubService : NotificationListenerService() {
             val svc = instanceRef?.get() ?: return false
             val controller = svc.activeController(packageName) ?: return false
             return svc.performLike(controller)
+        }
+
+        fun getAppIcon(context: Context, packageName: String?): Drawable? {
+            if (packageName.isNullOrBlank()) return null
+            synchronized(appIconCache) {
+                appIconCache[packageName]?.let { return it }
+            }
+            val loaded = runCatching {
+                context.applicationContext.packageManager.getApplicationIcon(packageName)
+            }.getOrNull() ?: return null
+            synchronized(appIconCache) {
+                if (appIconCache.size >= 24) {
+                    val firstKey = appIconCache.keys.firstOrNull()
+                    if (firstKey != null) appIconCache.remove(firstKey)
+                }
+                appIconCache[packageName] = loaded
+            }
+            return loaded
         }
 
         fun openPlayerApp(context: Context, packageName: String? = null): Boolean {

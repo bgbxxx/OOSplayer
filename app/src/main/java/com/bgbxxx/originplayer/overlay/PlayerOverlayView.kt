@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -28,12 +29,17 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.BlurFallbackMode
 import com.bgbxxx.originplayer.data.EdgeSide
+import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerSettings
+import com.bgbxxx.originplayer.media.AudioOutputHelper
+import com.bgbxxx.originplayer.media.AudioOutputType
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
 import com.bgbxxx.originplayer.theme.PlayerPalette
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
+import com.bgbxxx.originplayer.ui.MainActivity
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -42,31 +48,59 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Pure View MD3E player content hosted directly inside the unified blur Dialog window.
- * Exposes `windowBackgroundDrawable` so DecorView clips BackgroundBlurDrawable to the
- * exact card rounded rect — blur and card stay locked 1:1 during enter, drag, and dismiss.
+ * Pure View MD3E player overlay supporting all 5 card styles:
+ * COMPACT, ORIGIN_CARD (fullscreen blur + centered card), ARTWORK_GLASS, VINYL, MINI_PILL.
+ * Includes live audio output switcher in all styles, AOSP fallback blur backdrop,
+ * optimistic heart toggle, marquee metadata, album art crossfade, and unified edge dismiss.
  */
 class PlayerOverlayView(
     context: Context,
+    private val cardStyle: PlayerCardStyle,
     private val edgeSide: EdgeSide,
+    private val isLandscape: Boolean,
+    private val layoutSpec: OverlayLayoutSpec,
     private val dismissTravelPx: Float,
+    private val screenshotBackdrop: Bitmap?,
     private val onDragChanged: (offsetOutwardPx: Float, windowAlpha: Float) -> Unit,
     private val onDismissStarted: () -> Unit,
     private val onDismissFinished: () -> Unit
 ) : FrameLayout(context) {
 
+    private val isFullscreenMode: Boolean = (cardStyle == PlayerCardStyle.ORIGIN_CARD)
     private val outwardSign: Float = if (edgeSide == EdgeSide.LEFT) -1f else 1f
 
+    // Fullscreen blurred/dimmed backdrop for ORIGIN_CARD
+    private val fullscreenBackdrop = BackdropBlurView(context)
+    // Card shell (full window for floating styles; centered cardRect for ORIGIN_CARD)
+    private val cardShell = FrameLayout(context)
+    // In-card backdrop for ARTWORK_GLASS and floating AOSP fallback blur
+    private val cardBackdrop = BackdropBlurView(context)
     private val cardContainer = LinearLayout(context)
 
     private val artContainer = FrameLayout(context)
     private val artPreviousView = ImageView(context)
     private val artView = ImageView(context)
     private val artPlaceholderIcon = ImageView(context)
+    private var vinylDiscView: VinylDiscView? = null
+
     private val titleView = TextView(context)
     private val artistView = TextView(context)
     private val sourcePill = TextView(context)
 
+    // Audio output button (present in ALL 5 styles)
+    private val audioOutputBtn = ImageView(context)
+    private val audioOutputBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+
+    // ORIGIN_CARD extra buttons: settings gear (top-right) and player switcher (bottom-left)
+    private var settingsBtn: ImageView? = null
+    private val settingsBtnBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private var playerSwitchContainer: FrameLayout? = null
+    private var playerSwitchIcon: ImageView? = null
+    private var playerSwitchBadge: TextView? = null
+    private val playerSwitchBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val playerSwitchBadgeBg = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+
+    // Standard seek bar (used in COMPACT, ORIGIN_CARD, ARTWORK_GLASS, VINYL)
     private val seekBar = WavySeekBarView(context) { fraction ->
         val dur = currentSession?.durationMs ?: 0L
         if (dur > 0L) {
@@ -76,11 +110,24 @@ class PlayerOverlayView(
     private val posTimeView = TextView(context)
     private val durTimeView = TextView(context)
 
+    // MINI_PILL bottom progress bar & compact playback buttons
+    private var miniProgressTrack: FrameLayout? = null
+    private var miniProgressFill: View? = null
+    private val miniProgressTrackBg = GradientDrawable()
+    private val miniProgressFillBg = GradientDrawable()
+    private var miniPrevBtn: ImageView? = null
+    private var miniPlayBtn: ImageView? = null
+    private var miniNextBtn: ImageView? = null
+    private val miniPrevBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val miniPlayBg = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+    private val miniNextBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+
+    // Expressive button group (used in COMPACT, ORIGIN_CARD, ARTWORK_GLASS, VINYL)
     private val buttonGroup = ExpressiveButtonGroup(context)
-    private lateinit var prevBtn: ExpressiveButtonGroup.ExpressiveButton
-    private lateinit var playPauseBtn: ExpressiveButtonGroup.ExpressiveButton
-    private lateinit var nextBtn: ExpressiveButtonGroup.ExpressiveButton
-    private lateinit var likeBtn: ExpressiveButtonGroup.ExpressiveButton
+    private var prevBtn: ExpressiveButtonGroup.ExpressiveButton? = null
+    private var playPauseBtn: ExpressiveButtonGroup.ExpressiveButton? = null
+    private var nextBtn: ExpressiveButtonGroup.ExpressiveButton? = null
+    private var likeBtn: ExpressiveButtonGroup.ExpressiveButton? = null
 
     private val cardBg = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
@@ -98,6 +145,7 @@ class PlayerOverlayView(
     private var currentSettings: PlayerSettings = PlayerSettings()
     private var currentSession: MediaSessionSnapshot? = null
     private var currentPalette: PlayerPalette? = null
+    private var currentOutputType: AudioOutputType = AudioOutputType.SPEAKER
     private var currentSurfaceColorArgb: Int? = null
     private var lastDisplayedArtIdentity: Long = 0L
     private var lastDisplayedArtBitmap: Bitmap? = null
@@ -128,8 +176,8 @@ class PlayerOverlayView(
     private var currentDragOffsetOutward = 0f
     private var currentWindowAlpha = 1f
     private var draggingCard = false
+    private var downOutsideCard = false
 
-    // Screen-space (rawX) velocity ring buffer — immune to window lp.x movement during drag.
     private val velSamplesX = FloatArray(VELOCITY_RING_SIZE)
     private val velSamplesTimeMs = LongArray(VELOCITY_RING_SIZE)
     private var velSampleCount = 0
@@ -153,11 +201,65 @@ class PlayerOverlayView(
         isFocusable = false
         setBackgroundColor(Color.TRANSPARENT)
 
+        configureAudioOutputButton()
+        buildRootHierarchy()
+    }
+
+    private fun configureAudioOutputButton() {
+        audioOutputBtn.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        audioOutputBtn.background = audioOutputBg
+        audioOutputBtn.contentDescription = context.getString(R.string.cd_audio_output)
+        audioOutputBtn.setImageResource(AudioOutputHelper.iconResFor(currentOutputType))
+        audioOutputBtn.setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            AudioOutputHelper.openOutputSwitcher(context, currentSession?.packageName)
+        }
+        audioOutputBtn.setOnLongClickListener {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (AudioOutputHelper.openBluetoothSettings(context)) {
+                animateDismiss(0f)
+            }
+            true
+        }
+    }
+
+    private fun buildRootHierarchy() {
+        cardShell.clipToOutline = true
+        cardShell.isClickable = true
+
+        cardBackdrop.visibility = View.GONE
+        cardShell.addView(
+            cardBackdrop,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+
         buildCardHierarchy()
-        addView(
+        cardShell.addView(
             cardContainer,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
+
+        if (isFullscreenMode) {
+            addView(
+                fullscreenBackdrop,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            )
+            val cardW = layoutSpec.cardRect.width().roundToInt().coerceAtLeast(1)
+            val cardH = layoutSpec.cardRect.height().roundToInt().coerceAtLeast(1)
+            val cardLp = LayoutParams(cardW, cardH).apply {
+                gravity = Gravity.TOP or Gravity.START
+                leftMargin = layoutSpec.cardRect.left.roundToInt()
+                topMargin = layoutSpec.cardRect.top.roundToInt()
+            }
+            cardShell.background = cardBg
+            addView(cardShell, cardLp)
+        } else {
+            cardShell.background = null
+            addView(
+                cardShell,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            )
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -165,6 +267,7 @@ class PlayerOverlayView(
         mainHandler.removeCallbacks(positionTicker)
         mainHandler.postDelayed(positionTicker, 450L)
         rescheduleAutoHide()
+        updateFloatingLensOffset(0f)
     }
 
     override fun onDetachedFromWindow() {
@@ -181,6 +284,8 @@ class PlayerOverlayView(
         dismissCancelledByDetach = true
         dismissAnimator?.cancel()
         dismissAnimator = null
+        cardBackdrop.clear()
+        fullscreenBackdrop.clear()
         resetRawVelocity()
         super.onDetachedFromWindow()
     }
@@ -199,6 +304,13 @@ class PlayerOverlayView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rescheduleAutoHide()
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isPointInsideCardShell(x: Float, y: Float): Boolean {
+        if (!isFullscreenMode) return true
+        val left = cardShell.x
+        val top = cardShell.y
+        return x >= left && x <= left + cardShell.width && y >= top && y <= top + cardShell.height
     }
 
     private fun resetRawVelocity() {
@@ -245,7 +357,28 @@ class PlayerOverlayView(
     }
 
     private fun resolveDismissTravelPx(): Float =
-        max(dismissTravelPx, max(width.toFloat() + dp(16f), dp(220f)))
+        max(dismissTravelPx, max(cardShell.width.toFloat() + dp(24f), dp(240f)))
+
+    private fun applyDragVisuals(offsetOutward: Float, windowAlpha: Float) {
+        currentDragOffsetOutward = offsetOutward
+        currentWindowAlpha = windowAlpha
+        if (isFullscreenMode) {
+            cardShell.translationX = offsetOutward * outwardSign
+            cardShell.alpha = windowAlpha
+            onDragChanged(0f, windowAlpha)
+        } else {
+            updateFloatingLensOffset(offsetOutward)
+            onDragChanged(offsetOutward, windowAlpha)
+        }
+    }
+
+    private fun updateFloatingLensOffset(offsetOutward: Float) {
+        if (isFullscreenMode) return
+        val baseX = layoutSpec.cardRect.left
+        val baseY = layoutSpec.cardRect.top
+        val curX = baseX + offsetOutward * outwardSign
+        cardBackdrop.updateMatrixLensOffset(curX, baseY)
+    }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -256,12 +389,13 @@ class PlayerOverlayView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 snapBackAnimator?.cancel()
+                downOutsideCard = isFullscreenMode && !isPointInsideCardShell(event.x, event.y)
                 dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
                 dragStartRawY = event.rawY
                 draggingCard = false
                 resetRawVelocity()
                 recordRawVelocitySample(event.rawX, event.eventTime)
-                return false
+                return downOutsideCard
             }
             MotionEvent.ACTION_MOVE -> {
                 recordRawVelocitySample(event.rawX, event.eventTime)
@@ -292,6 +426,7 @@ class PlayerOverlayView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 snapBackAnimator?.cancel()
+                downOutsideCard = isFullscreenMode && !isPointInsideCardShell(event.x, event.y)
                 dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
                 dragStartRawY = event.rawY
                 draggingCard = false
@@ -311,9 +446,8 @@ class PlayerOverlayView(
                     val travel = resolveDismissTravelPx()
                     val tx = outwardDx.coerceIn(0f, travel)
                     val dragFrac = (tx / travel).coerceIn(0f, 1f)
-                    currentDragOffsetOutward = tx
-                    currentWindowAlpha = (1f - dragFrac * dragFrac * 0.75f).coerceIn(0.25f, 1f)
-                    onDragChanged(currentDragOffsetOutward, currentWindowAlpha)
+                    val alpha = (1f - dragFrac * dragFrac * 0.75f).coerceIn(0.25f, 1f)
+                    applyDragVisuals(tx, alpha)
                 }
                 return true
             }
@@ -325,7 +459,8 @@ class PlayerOverlayView(
                 if (draggingCard) {
                     draggingCard = false
                     val tx = currentDragOffsetOutward
-                    val shouldDismiss = tx > width * 0.16f ||
+                    val cardW = cardShell.width.coerceAtLeast(1)
+                    val shouldDismiss = tx > cardW * 0.16f ||
                         tx > dismissMinDragPx ||
                         (outwardVx > dismissVelocityPxPerSec && tx > dp(10f))
                     if (shouldDismiss) {
@@ -333,11 +468,15 @@ class PlayerOverlayView(
                     } else {
                         animateSnapBack()
                     }
+                } else if (downOutsideCard) {
+                    downOutsideCard = false
+                    animateDismiss(0f)
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 resetRawVelocity()
+                downOutsideCard = false
                 if (draggingCard) {
                     draggingCard = false
                     animateSnapBack()
@@ -349,13 +488,13 @@ class PlayerOverlayView(
     }
 
     /**
-     * Single continuous velocity-matched exit maneuver for ALL close paths
-     * (fast flick, slow drag release, tap/swipe outside, auto-hide, opening player app).
+     * Single continuous velocity-matched exit maneuver toward the active edge for ALL close paths.
      */
     fun animateDismiss(initialVelocityPxPerSec: Float = 0f) {
         if (isDismissing) return
         isDismissing = true
         draggingCard = false
+        downOutsideCard = false
         buttonGroup.clearPressedButton()
         snapBackAnimator?.cancel()
         snapBackAnimator = null
@@ -369,9 +508,7 @@ class PlayerOverlayView(
         val dist = (targetX - startX).coerceAtLeast(0f)
 
         if (dist <= dp(2f) || startAlpha <= 0.02f) {
-            currentDragOffsetOutward = targetX
-            currentWindowAlpha = 0f
-            onDragChanged(targetX, 0f)
+            applyDragVisuals(targetX, 0f)
             onDismissFinished()
             return
         }
@@ -398,17 +535,13 @@ class PlayerOverlayView(
                 val t = u * durationSec
                 val x = (startX + v0 * t + 0.5f * accel * t * t).coerceIn(startX, targetX)
                 val alpha = (startAlpha * (1f - u * u)).coerceIn(0f, 1f)
-                currentDragOffsetOutward = x
-                currentWindowAlpha = alpha
-                onDragChanged(x, alpha)
+                applyDragVisuals(x, alpha)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     dismissAnimator = null
                     if (!dismissCancelledByDetach) {
-                        currentDragOffsetOutward = targetX
-                        currentWindowAlpha = 0f
-                        onDragChanged(targetX, 0f)
+                        applyDragVisuals(targetX, 0f)
                         onDismissFinished()
                     }
                 }
@@ -422,9 +555,7 @@ class PlayerOverlayView(
         val startTx = currentDragOffsetOutward
         val startAlpha = currentWindowAlpha
         if (startTx <= 0.5f && startAlpha >= 0.99f) {
-            currentDragOffsetOutward = 0f
-            currentWindowAlpha = 1f
-            onDragChanged(0f, 1f)
+            applyDragVisuals(0f, 1f)
             return
         }
         snapBackAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
@@ -432,9 +563,7 @@ class PlayerOverlayView(
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
-                currentDragOffsetOutward = startTx * f
-                currentWindowAlpha = 1f - (1f - startAlpha) * f
-                onDragChanged(currentDragOffsetOutward, currentWindowAlpha)
+                applyDragVisuals(startTx * f, 1f - (1f - startAlpha) * f)
             }
             start()
         }
@@ -448,18 +577,16 @@ class PlayerOverlayView(
         }
     }
 
-    private fun buildCardHierarchy() {
-        cardContainer.orientation = LinearLayout.VERTICAL
-        cardContainer.background = null
-        cardContainer.clipToPadding = false
-        cardContainer.clipChildren = false
-        cardContainer.isClickable = true
-
-        val topRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+    private fun openOriginPlayerSettings() {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val intent = Intent(context.applicationContext, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
+        runCatching { context.startActivity(intent) }
+        animateDismiss(0f)
+    }
 
+    private fun configureCommonMetadataViews() {
         artContainer.clipToOutline = true
         artContainer.isClickable = true
         artContainer.setOnClickListener { openActivePlayerApp() }
@@ -476,18 +603,13 @@ class PlayerOverlayView(
             artView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
+
         artPlaceholderIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
         artPlaceholderIcon.setImageResource(R.drawable.ic_md3_music_note)
         artContainer.addView(
             artPlaceholderIcon,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
-        topRow.addView(artContainer)
-
-        val metaCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
 
         sourcePill.apply {
             maxLines = 1
@@ -499,13 +621,6 @@ class PlayerOverlayView(
                 MediaHubService.cycleSession()
             }
         }
-        metaCol.addView(
-            sourcePill,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
 
         titleView.apply {
             isSingleLine = true
@@ -519,7 +634,6 @@ class PlayerOverlayView(
             typeface = Typeface.DEFAULT_BOLD
             setOnClickListener { openActivePlayerApp() }
         }
-        metaCol.addView(titleView)
 
         artistView.apply {
             isSingleLine = true
@@ -532,48 +646,9 @@ class PlayerOverlayView(
             isFocusableInTouchMode = false
             setOnClickListener { openActivePlayerApp() }
         }
-        metaCol.addView(artistView)
+    }
 
-        topRow.addView(metaCol)
-        cardContainer.addView(
-            topRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        cardContainer.addView(
-            seekBar,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(24f).roundToInt()
-            )
-        )
-
-        val timeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        posTimeView.maxLines = 1
-        durTimeView.maxLines = 1
-        durTimeView.gravity = Gravity.END
-        timeRow.addView(
-            posTimeView,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        timeRow.addView(
-            durTimeView,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        cardContainer.addView(
-            timeRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
+    private fun populateExpressiveButtons() {
         prevBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
             iconRes = R.drawable.ic_md3_skip_previous
@@ -593,13 +668,380 @@ class PlayerOverlayView(
             baseWeight = 0.95f,
             iconRes = R.drawable.ic_md3_favorite_border
         ) { handleLikeClick() }
+    }
 
-        cardContainer.addView(
-            buttonGroup,
+    private fun buildTimeRow(): LinearLayout {
+        val timeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        posTimeView.maxLines = 1
+        durTimeView.maxLines = 1
+        durTimeView.gravity = Gravity.END
+        timeRow.addView(posTimeView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        timeRow.addView(durTimeView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        return timeRow
+    }
+
+    private fun buildCardHierarchy() {
+        cardContainer.orientation = LinearLayout.VERTICAL
+        cardContainer.background = null
+        cardContainer.clipToPadding = false
+        cardContainer.clipChildren = false
+        cardContainer.isClickable = true
+
+        configureCommonMetadataViews()
+
+        when (cardStyle) {
+            PlayerCardStyle.COMPACT -> buildCompactCard()
+            PlayerCardStyle.ORIGIN_CARD -> buildOriginCard()
+            PlayerCardStyle.ARTWORK_GLASS -> buildArtworkGlassCard()
+            PlayerCardStyle.VINYL -> buildVinylCard()
+            PlayerCardStyle.MINI_PILL -> buildMiniPillCard()
+        }
+    }
+
+    private fun buildSourceAndOutputRow(): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(
+            sourcePill,
             LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
+        )
+        row.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        row.addView(audioOutputBtn)
+        return row
+    }
+
+    private fun buildCompactCard() {
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(artContainer)
+
+        val metaCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        metaCol.addView(
+            buildSourceAndOutputRow(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        metaCol.addView(titleView)
+        metaCol.addView(artistView)
+        topRow.addView(metaCol)
+
+        cardContainer.addView(
+            topRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContainer.addView(
+            seekBar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24f).roundToInt())
+        )
+        cardContainer.addView(
+            buildTimeRow(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        populateExpressiveButtons()
+        cardContainer.addView(
+            buttonGroup,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun buildArtworkGlassCard() {
+        cardContainer.addView(
+            buildSourceAndOutputRow(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContainer.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+        cardContainer.addView(
+            titleView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContainer.addView(
+            artistView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContainer.addView(
+            seekBar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24f).roundToInt())
+        )
+        cardContainer.addView(
+            buildTimeRow(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        populateExpressiveButtons()
+        cardContainer.addView(
+            buttonGroup,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun buildVinylCard() {
+        val disc = VinylDiscView(context).apply {
+            isClickable = true
+            setOnClickListener { openActivePlayerApp() }
+        }
+        vinylDiscView = disc
+
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(disc)
+
+        val metaCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        metaCol.addView(
+            buildSourceAndOutputRow(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        metaCol.addView(titleView)
+        metaCol.addView(artistView)
+        topRow.addView(metaCol)
+
+        cardContainer.addView(
+            topRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        cardContainer.addView(
+            seekBar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24f).roundToInt())
+        )
+        cardContainer.addView(
+            buildTimeRow(),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        populateExpressiveButtons()
+        cardContainer.addView(
+            buttonGroup,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun buildOriginCard() {
+        val gear = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = settingsBtnBg
+            setImageResource(R.drawable.ic_md3_settings)
+            contentDescription = context.getString(R.string.cd_open_settings)
+            setOnClickListener { openOriginPlayerSettings() }
+        }
+        settingsBtn = gear
+
+        val topBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topBar.addView(audioOutputBtn)
+        topBar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(gear)
+
+        // Bottom-left player icon / multi-session switcher
+        val switchBox = FrameLayout(context).apply {
+            background = playerSwitchBg
+            isClickable = true
+            contentDescription = context.getString(R.string.cd_switch_player)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (MediaHubService.sessions.value.size > 1) {
+                    MediaHubService.cycleSession()
+                } else {
+                    openActivePlayerApp()
+                }
+            }
+        }
+        val switchIv = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setImageResource(R.drawable.ic_md3_music_note)
+        }
+        val switchBadge = TextView(context).apply {
+            maxLines = 1
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = playerSwitchBadgeBg
+            visibility = View.GONE
+        }
+        switchBox.addView(switchIv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        switchBox.addView(
+            switchBadge,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+            }
+        )
+        playerSwitchContainer = switchBox
+        playerSwitchIcon = switchIv
+        playerSwitchBadge = switchBadge
+
+        populateExpressiveButtons()
+        val controlsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        controlsRow.addView(switchBox)
+        controlsRow.addView(
+            buttonGroup,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        if (isLandscape) {
+            cardContainer.orientation = LinearLayout.HORIZONTAL
+            cardContainer.gravity = Gravity.CENTER_VERTICAL
+
+            cardContainer.addView(artContainer)
+
+            val rightCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+            }
+            rightCol.addView(
+                topBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+            rightCol.addView(
+                titleView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(
+                artistView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(
+                seekBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22f).roundToInt())
+            )
+            rightCol.addView(
+                buildTimeRow(),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(
+                controlsRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(rightCol)
+        } else {
+            cardContainer.orientation = LinearLayout.VERTICAL
+            cardContainer.addView(
+                topBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                artContainer,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+            )
+            cardContainer.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+            cardContainer.addView(
+                titleView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                artistView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                seekBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24f).roundToInt())
+            )
+            cardContainer.addView(
+                buildTimeRow(),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                controlsRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+        }
+    }
+
+    private fun buildMiniPillCard() {
+        artContainer.setOnLongClickListener {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            MediaHubService.cycleSession()
+            true
+        }
+
+        val mainRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        mainRow.addView(artContainer)
+
+        val metaCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        metaCol.addView(titleView)
+        metaCol.addView(artistView)
+        mainRow.addView(metaCol)
+
+        val prevIv = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = miniPrevBg
+            setImageResource(R.drawable.ic_md3_skip_previous)
+            contentDescription = context.getString(R.string.cd_previous)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                MediaHubService.skipPrevious()
+            }
+        }
+        val playIv = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = miniPlayBg
+            setImageResource(R.drawable.ic_md3_play)
+            contentDescription = context.getString(R.string.cd_play_pause)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                MediaHubService.togglePlayPause()
+            }
+        }
+        val nextIv = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = miniNextBg
+            setImageResource(R.drawable.ic_md3_skip_next)
+            contentDescription = context.getString(R.string.cd_next)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                MediaHubService.skipNext()
+            }
+        }
+        miniPrevBtn = prevIv
+        miniPlayBtn = playIv
+        miniNextBtn = nextIv
+
+        mainRow.addView(audioOutputBtn)
+        mainRow.addView(prevIv)
+        mainRow.addView(playIv)
+        mainRow.addView(nextIv)
+
+        cardContainer.addView(mainRow)
+
+        val track = FrameLayout(context).apply {
+            background = miniProgressTrackBg
+        }
+        val fill = View(context).apply {
+            background = miniProgressFillBg
+        }
+        track.addView(fill, LayoutParams(0, LayoutParams.MATCH_PARENT))
+        miniProgressTrack = track
+        miniProgressFill = fill
+        cardContainer.addView(
+            track,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3.5f).roundToInt())
         )
     }
 
@@ -608,7 +1050,8 @@ class PlayerOverlayView(
         session: MediaSessionSnapshot?,
         sessionIndex: Int = 1,
         sessionCount: Int = 1,
-        liveBlurActive: Boolean = true
+        liveBlurActive: Boolean = true,
+        outputType: AudioOutputType = currentOutputType
     ) {
         val layoutDirty = !layoutInitialized ||
             currentSettings.scaleFactor != settings.scaleFactor ||
@@ -618,6 +1061,7 @@ class PlayerOverlayView(
 
         currentSettings = settings
         currentSession = session
+        currentOutputType = outputType
         this.liveBlurActive = liveBlurActive
         reconcileOptimisticLike(session)
 
@@ -660,7 +1104,96 @@ class PlayerOverlayView(
         }
     }
 
+    private fun updateBackdrops(palette: PlayerPalette, session: MediaSessionSnapshot?, settings: PlayerSettings) {
+        val blurPx = dp(settings.blurRadiusDp.coerceIn(0, 40).toFloat())
+        val fallbackMode = settings.blurFallbackMode
+
+        if (isFullscreenMode) {
+            // Fullscreen backdrop for ORIGIN_CARD
+            when {
+                liveBlurActive -> {
+                    fullscreenBackdrop.setBackdrop(
+                        bitmap = null,
+                        blurRadiusPx = 0f,
+                        scrimTopColor = ColorUtils.setAlphaComponent(Color.BLACK, 84)
+                    )
+                }
+                fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR && screenshotBackdrop != null && !screenshotBackdrop.isRecycled -> {
+                    fullscreenBackdrop.setBackdrop(
+                        bitmap = screenshotBackdrop,
+                        blurRadiusPx = blurPx.coerceAtLeast(dp(14f)),
+                        scrimTopColor = ColorUtils.setAlphaComponent(Color.BLACK, 118)
+                    )
+                }
+                (fallbackMode == BlurFallbackMode.ALBUM_AMBIENT || fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR) &&
+                    session?.albumArt != null && !session.albumArt.isRecycled -> {
+                    fullscreenBackdrop.setBackdrop(
+                        bitmap = session.albumArt,
+                        blurRadiusPx = dp(34f),
+                        scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 138),
+                        scrimBottomColor = ColorUtils.setAlphaComponent(Color.BLACK, 196)
+                    )
+                }
+                else -> {
+                    fullscreenBackdrop.setBackdrop(
+                        bitmap = null,
+                        blurRadiusPx = 0f,
+                        scrimTopColor = ColorUtils.setAlphaComponent(Color.BLACK, 184)
+                    )
+                }
+            }
+            cardBackdrop.visibility = View.GONE
+            return
+        }
+
+        // Floating card backdrop: ARTWORK_GLASS always renders blurred album art inside card;
+        // other floating styles use cardBackdrop only as AOSP fallback when !liveBlurActive.
+        if (cardStyle == PlayerCardStyle.ARTWORK_GLASS && session?.albumArt != null && !session.albumArt.isRecycled) {
+            cardBackdrop.visibility = View.VISIBLE
+            cardBackdrop.setBackdrop(
+                bitmap = session.albumArt,
+                blurRadiusPx = dp(12f),
+                scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 108),
+                scrimBottomColor = ColorUtils.setAlphaComponent(Color.BLACK, 212),
+                useMatrixLens = false
+            )
+            return
+        }
+
+        if (!liveBlurActive && fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR &&
+            screenshotBackdrop != null && !screenshotBackdrop.isRecycled
+        ) {
+            cardBackdrop.visibility = View.VISIBLE
+            cardBackdrop.setBackdrop(
+                bitmap = screenshotBackdrop,
+                blurRadiusPx = blurPx.coerceAtLeast(dp(12f)),
+                scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 172),
+                useMatrixLens = true
+            )
+            updateFloatingLensOffset(currentDragOffsetOutward)
+            return
+        }
+
+        if (!liveBlurActive && fallbackMode == BlurFallbackMode.ALBUM_AMBIENT &&
+            session?.albumArt != null && !session.albumArt.isRecycled
+        ) {
+            cardBackdrop.visibility = View.VISIBLE
+            cardBackdrop.setBackdrop(
+                bitmap = session.albumArt,
+                blurRadiusPx = dp(26f),
+                scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 162),
+                scrimBottomColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 212),
+                useMatrixLens = false
+            )
+            return
+        }
+
+        cardBackdrop.visibility = View.GONE
+    }
+
     private fun updateAlbumArt(bitmap: Bitmap?) {
+        vinylDiscView?.setAlbumArt(bitmap)
+
         val nextIdentity = if (bitmap != null && !bitmap.isRecycled) {
             (System.identityHashCode(bitmap).toLong() shl 32) xor bitmap.generationId.toLong()
         } else {
@@ -724,15 +1257,51 @@ class PlayerOverlayView(
         settings: PlayerSettings
     ) {
         val scale = settings.scaleFactor.coerceIn(0.75f, 1.25f)
+        val cornerDp = if (cardStyle == PlayerCardStyle.MINI_PILL) 24f else 28f
+        val cornerPx = dp(cornerDp * scale)
 
-        val surfaceAlpha = if (liveBlurActive) 196 else 234
+        updateBackdrops(palette, session, settings)
+
+        val hasInCardBackdrop = !isFullscreenMode && cardBackdrop.visibility == View.VISIBLE
+        val surfaceAlpha = when {
+            isFullscreenMode -> 228
+            hasInCardBackdrop -> 0
+            liveBlurActive -> 196
+            else -> 234
+        }
         val targetSurface = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, surfaceAlpha)
-        cardBg.cornerRadius = dp(28f * scale)
+        cardBg.cornerRadius = cornerPx
         cardBg.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 72))
         updateCardBackgroundColor(targetSurface)
 
-        sourcePillBg.setColor(palette.surfacePillArgb)
+        cardShell.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+            }
+        }
+
+        val pillFill = if (cardStyle == PlayerCardStyle.ARTWORK_GLASS) {
+            ColorUtils.setAlphaComponent(palette.surfacePillArgb, 182)
+        } else {
+            palette.surfacePillArgb
+        }
+
+        sourcePillBg.setColor(pillFill)
         sourcePillBg.cornerRadius = dp(12f * scale)
+
+        audioOutputBg.setColor(pillFill)
+        audioOutputBtn.setImageResource(AudioOutputHelper.iconResFor(currentOutputType))
+        audioOutputBtn.imageTintList = ColorStateList.valueOf(
+            if (currentOutputType == AudioOutputType.SPEAKER) palette.onSurfaceArgb else palette.accentArgb
+        )
+
+        settingsBtnBg.setColor(pillFill)
+        settingsBtn?.imageTintList = ColorStateList.valueOf(palette.onSurfaceArgb)
+
+        playerSwitchBg.setColor(pillFill)
+        playerSwitchBadgeBg.setColor(palette.accentArgb)
+        playerSwitchBadgeBg.cornerRadius = dp(7f * scale)
+        playerSwitchBadge?.setTextColor(palette.onAccentArgb)
 
         sourcePill.setTextColor(palette.accentArgb)
         titleView.setTextColor(palette.onSurfaceArgb)
@@ -742,25 +1311,41 @@ class PlayerOverlayView(
 
         seekBar.setColors(palette.accentArgb, palette.onSurfaceMutedArgb)
 
-        prevBtn.setFillColor(palette.surfacePillArgb)
-        prevBtn.setIconTint(palette.onSurfaceArgb)
+        prevBtn?.setFillColor(pillFill)
+        prevBtn?.setIconTint(palette.onSurfaceArgb)
 
-        nextBtn.setFillColor(palette.surfacePillArgb)
-        nextBtn.setIconTint(palette.onSurfaceArgb)
+        nextBtn?.setFillColor(pillFill)
+        nextBtn?.setIconTint(palette.onSurfaceArgb)
 
         applyLikeButtonStyle(palette, resolveDisplayedLiked(session))
 
-        playPauseBtn.setFillColor(palette.accentArgb)
         val isPlaying = session?.isPlaying == true
-        playPauseBtn.setVectorIcon(
+        playPauseBtn?.setFillColor(palette.accentArgb)
+        playPauseBtn?.setVectorIcon(
             if (isPlaying) R.drawable.ic_md3_pause else R.drawable.ic_md3_play,
             palette.onAccentArgb
         )
 
-        artContainer.setBackgroundColor(palette.surfacePillArgb)
+        // MINI_PILL controls
+        miniPrevBg.setColor(pillFill)
+        miniPrevBtn?.imageTintList = ColorStateList.valueOf(palette.onSurfaceArgb)
+        miniNextBg.setColor(pillFill)
+        miniNextBtn?.imageTintList = ColorStateList.valueOf(palette.onSurfaceArgb)
+        miniPlayBg.setColor(palette.accentArgb)
+        miniPlayBg.cornerRadius = if (isPlaying) dp(11f * scale) else dp(20f * scale)
+        miniPlayBtn?.setImageResource(if (isPlaying) R.drawable.ic_md3_pause else R.drawable.ic_md3_play)
+        miniPlayBtn?.imageTintList = ColorStateList.valueOf(palette.onAccentArgb)
+        miniProgressTrackBg.setColor(ColorUtils.setAlphaComponent(palette.onSurfaceMutedArgb, 64))
+        miniProgressTrackBg.cornerRadius = dp(2f)
+        miniProgressFillBg.setColor(palette.accentArgb)
+        miniProgressFillBg.cornerRadius = dp(2f)
+
+        artContainer.setBackgroundColor(pillFill)
         artPlaceholderIcon.imageTintList = ColorStateList.valueOf(
             ColorUtils.setAlphaComponent(palette.accentArgb, 180)
         )
+        vinylDiscView?.setColors(palette.accentArgb, pillFill)
+        vinylDiscView?.setPlaying(isPlaying)
 
         if (session != null) {
             sourcePill.text = if (sessionCount > 1) {
@@ -776,16 +1361,40 @@ class PlayerOverlayView(
                 artistView.text = session.artist
                 artistView.isSelected = true
             }
-            likeBtn.visibility = if (session.hasLikeAction) View.VISIBLE else View.GONE
+            likeBtn?.visibility = if (session.hasLikeAction) View.VISIBLE else View.GONE
             updateAlbumArt(session.albumArt)
+
+            playerSwitchIcon?.let { iv ->
+                val appIcon = MediaHubService.getAppIcon(context, session.packageName)
+                if (appIcon != null) {
+                    iv.imageTintList = null
+                    iv.setImageDrawable(appIcon)
+                } else {
+                    iv.setImageResource(R.drawable.ic_md3_music_note)
+                    iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
+                }
+            }
+            playerSwitchBadge?.let { badge ->
+                if (sessionCount > 1) {
+                    badge.text = "$sessionIndex/$sessionCount"
+                    badge.visibility = View.VISIBLE
+                } else {
+                    badge.visibility = View.GONE
+                }
+            }
         } else {
             sourcePill.text = context.getString(R.string.app_name)
             val emptyTitle = context.getString(R.string.overlay_no_player_title)
             val emptyArtist = context.getString(R.string.overlay_no_player_artist)
             if (titleView.text != emptyTitle) titleView.text = emptyTitle
             if (artistView.text != emptyArtist) artistView.text = emptyArtist
-            likeBtn.visibility = View.GONE
+            likeBtn?.visibility = View.GONE
             updateAlbumArt(null)
+            playerSwitchIcon?.let { iv ->
+                iv.setImageResource(R.drawable.ic_md3_music_note)
+                iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
+            }
+            playerSwitchBadge?.visibility = View.GONE
         }
 
         refreshPlaybackProgress()
@@ -816,11 +1425,17 @@ class PlayerOverlayView(
     }
 
     private fun applyLikeButtonStyle(palette: PlayerPalette, isLiked: Boolean) {
-        likeBtn.setFillColor(
-            if (isLiked) ColorUtils.blendARGB(palette.surfacePillArgb, palette.accentArgb, 0.24f)
-            else palette.surfacePillArgb
+        val btn = likeBtn ?: return
+        val basePill = if (cardStyle == PlayerCardStyle.ARTWORK_GLASS) {
+            ColorUtils.setAlphaComponent(palette.surfacePillArgb, 182)
+        } else {
+            palette.surfacePillArgb
+        }
+        btn.setFillColor(
+            if (isLiked) ColorUtils.blendARGB(basePill, palette.accentArgb, 0.28f)
+            else basePill
         )
-        likeBtn.setVectorIcon(
+        btn.setVectorIcon(
             if (isLiked) R.drawable.ic_md3_favorite else R.drawable.ic_md3_favorite_border,
             if (isLiked) palette.accentArgb else palette.onSurfaceArgb
         )
@@ -848,6 +1463,7 @@ class PlayerOverlayView(
             posTimeView.text = "0:00"
             durTimeView.text = "0:00"
             seekBar.setPlaybackState(0f, playing = false, canSeek = false)
+            updateMiniProgress(0f)
             return
         }
         val pos = session.currentEstimatedPositionMs()
@@ -856,34 +1472,94 @@ class PlayerOverlayView(
         durTimeView.text = if (dur > 0L) formatDuration(dur) else "--:--"
         val frac = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
         seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = dur > 0L)
+        updateMiniProgress(frac)
+    }
+
+    private fun updateMiniProgress(fraction: Float) {
+        val track = miniProgressTrack ?: return
+        val fill = miniProgressFill ?: return
+        val totalW = track.width
+        if (totalW <= 0) {
+            track.post { updateMiniProgress(fraction) }
+            return
+        }
+        val targetW = (totalW * fraction.coerceIn(0f, 1f)).roundToInt()
+        val lp = fill.layoutParams
+        if (lp.width != targetW) {
+            lp.width = targetW
+            fill.layoutParams = lp
+        }
     }
 
     private fun applyLayoutMetrics() {
         layoutInitialized = true
         val scale = currentSettings.scaleFactor.coerceIn(0.75f, 1.25f)
+
+        when (cardStyle) {
+            PlayerCardStyle.MINI_PILL -> applyMiniPillMetrics(scale)
+            PlayerCardStyle.ORIGIN_CARD -> applyOriginCardMetrics(scale)
+            PlayerCardStyle.VINYL -> applyVinylMetrics(scale)
+            PlayerCardStyle.ARTWORK_GLASS -> applyArtworkGlassMetrics(scale)
+            PlayerCardStyle.COMPACT -> applyCompactMetrics(scale)
+        }
+    }
+
+    private fun applyStandardButtonMetrics(scale: Float, btnHeightDp: Float, topMarginDp: Float) {
+        val btnH = max(dp(40f).roundToInt(), dp(btnHeightDp * scale).roundToInt())
+        val btnGap = dp(7f * scale).roundToInt()
+        val iconPad = dp(10.5f * scale).roundToInt().coerceAtLeast(dp(7f).roundToInt())
+        (buttonGroup.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(topMarginDp * scale).roundToInt()
+
+        val pillRadius = btnH / 2f
+        val pressedRadius = dp(12f * scale)
+        val isPlaying = currentSession?.isPlaying == true
+
+        prevBtn?.restingCornerRadiusPx = pillRadius
+        prevBtn?.pressedCornerRadiusPx = pressedRadius
+        nextBtn?.restingCornerRadiusPx = pillRadius
+        nextBtn?.pressedCornerRadiusPx = pressedRadius
+        likeBtn?.restingCornerRadiusPx = pillRadius
+        likeBtn?.pressedCornerRadiusPx = pressedRadius
+
+        playPauseBtn?.restingCornerRadiusPx = if (isPlaying) dp(16f * scale) else pillRadius
+        playPauseBtn?.pressedCornerRadiusPx = dp(11f * scale)
+
+        buttonGroup.updateMetrics(heightPx = btnH, gapPx = btnGap, iconPaddingPx = iconPad)
+    }
+
+    private fun applyArtRoundedOutline(radiusPx: Float) {
+        artContainer.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            }
+        }
+    }
+
+    private fun applySmallActionBtnSize(btn: ImageView, sizeDp: Float, iconPadDp: Float, scale: Float, marginStartDp: Float = 0f) {
+        val sz = dp(sizeDp * scale).roundToInt().coerceAtLeast(dp(26f).roundToInt())
+        val pad = dp(iconPadDp * scale).roundToInt().coerceAtLeast(dp(5f).roundToInt())
+        btn.setPadding(pad, pad, pad, pad)
+        btn.layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+            if (marginStartDp > 0f) marginStart = dp(marginStartDp * scale).roundToInt()
+        }
+    }
+
+    private fun applyCompactMetrics(scale: Float) {
         val pad = dp(15f * scale).roundToInt()
         cardContainer.setPadding(pad, pad, pad, pad)
 
         val artSize = dp(58f * scale).roundToInt().coerceAtLeast(dp(44f).roundToInt())
-        val artRadius = dp(16f * scale)
         artContainer.layoutParams = LinearLayout.LayoutParams(artSize, artSize).apply {
             marginEnd = dp(12f * scale).roundToInt()
         }
         val artIconPad = dp(14f * scale).roundToInt()
         artPlaceholderIcon.setPadding(artIconPad, artIconPad, artIconPad, artIconPad)
-        artContainer.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, artRadius)
-            }
-        }
+        applyArtRoundedOutline(dp(16f * scale))
 
         sourcePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
-        sourcePill.setPadding(
-            dp(9f * scale).roundToInt(),
-            dp(3f * scale).roundToInt(),
-            dp(9f * scale).roundToInt(),
-            dp(3f * scale).roundToInt()
-        )
+        sourcePill.setPadding(dp(9f * scale).roundToInt(), dp(3f * scale).roundToInt(), dp(9f * scale).roundToInt(), dp(3f * scale).roundToInt())
+        applySmallActionBtnSize(audioOutputBtn, 28f, 6f, scale, marginStartDp = 6f)
+
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f * scale)
         (titleView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(4f * scale).roundToInt()
         artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
@@ -894,27 +1570,136 @@ class PlayerOverlayView(
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
+        applyStandardButtonMetrics(scale, btnHeightDp = 48f, topMarginDp = 10f)
+    }
 
-        val btnH = max(dp(44f).roundToInt(), dp(48f * scale).roundToInt())
-        val btnGap = dp(8f * scale).roundToInt()
-        val iconPad = dp(11f * scale).roundToInt().coerceAtLeast(dp(8f).roundToInt())
-        (buttonGroup.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10f * scale).roundToInt()
+    private fun applyArtworkGlassMetrics(scale: Float) {
+        val pad = dp(16f * scale).roundToInt()
+        cardContainer.setPadding(pad, pad, pad, pad)
 
-        val pillRadius = btnH / 2f
-        val pressedRadius = dp(12f * scale)
-        val isPlaying = currentSession?.isPlaying == true
+        sourcePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+        sourcePill.setPadding(dp(10f * scale).roundToInt(), dp(4f * scale).roundToInt(), dp(10f * scale).roundToInt(), dp(4f * scale).roundToInt())
+        applySmallActionBtnSize(audioOutputBtn, 30f, 6.5f, scale, marginStartDp = 8f)
 
-        prevBtn.restingCornerRadiusPx = pillRadius
-        prevBtn.pressedCornerRadiusPx = pressedRadius
-        nextBtn.restingCornerRadiusPx = pillRadius
-        nextBtn.pressedCornerRadiusPx = pressedRadius
-        likeBtn.restingCornerRadiusPx = pillRadius
-        likeBtn.pressedCornerRadiusPx = pressedRadius
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * scale)
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * scale)
+        (artistView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(2f * scale).roundToInt()
 
-        playPauseBtn.restingCornerRadiusPx = if (isPlaying) dp(16f * scale) else pillRadius
-        playPauseBtn.pressedCornerRadiusPx = dp(11f * scale)
+        (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(24f * scale).roundToInt().coerceAtLeast(dp(20f).roundToInt())
+            topMargin = dp(10f * scale).roundToInt()
+        }
+        posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
+        durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
+        applyStandardButtonMetrics(scale, btnHeightDp = 48f, topMarginDp = 10f)
+    }
 
-        buttonGroup.updateMetrics(heightPx = btnH, gapPx = btnGap, iconPaddingPx = iconPad)
+    private fun applyVinylMetrics(scale: Float) {
+        val pad = dp(14f * scale).roundToInt()
+        cardContainer.setPadding(pad, pad, pad, pad)
+
+        val discSize = dp(64f * scale).roundToInt().coerceAtLeast(dp(50f).roundToInt())
+        vinylDiscView?.layoutParams = LinearLayout.LayoutParams(discSize, discSize).apply {
+            marginEnd = dp(12f * scale).roundToInt()
+        }
+
+        sourcePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+        sourcePill.setPadding(dp(9f * scale).roundToInt(), dp(3f * scale).roundToInt(), dp(9f * scale).roundToInt(), dp(3f * scale).roundToInt())
+        applySmallActionBtnSize(audioOutputBtn, 28f, 6f, scale, marginStartDp = 6f)
+
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f * scale)
+        (titleView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(4f * scale).roundToInt()
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
+
+        (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(22f * scale).roundToInt().coerceAtLeast(dp(18f).roundToInt())
+            topMargin = dp(8f * scale).roundToInt()
+        }
+        posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
+        durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
+        applyStandardButtonMetrics(scale, btnHeightDp = 46f, topMarginDp = 8f)
+    }
+
+    private fun applyOriginCardMetrics(scale: Float) {
+        val pad = dp((if (isLandscape) 14f else 16f) * scale).roundToInt()
+        cardContainer.setPadding(pad, pad, pad, pad)
+
+        val topBtnDp = if (isLandscape) 32f else 36f
+        applySmallActionBtnSize(audioOutputBtn, topBtnDp, 7.5f, scale)
+        settingsBtn?.let { applySmallActionBtnSize(it, topBtnDp, 7.5f, scale) }
+
+        val cardW = layoutSpec.cardRect.width()
+        val cardH = layoutSpec.cardRect.height()
+        val innerW = (cardW - pad * 2f).coerceAtLeast(dp(160f))
+        val innerH = (cardH - pad * 2f).coerceAtLeast(dp(160f))
+
+        val artSize = if (isLandscape) {
+            min(innerH, innerW * 0.44f).roundToInt().coerceAtLeast(dp(110f).roundToInt())
+        } else {
+            val reserved = dp(208f * scale)
+            min(innerW, (innerH - reserved).coerceAtLeast(dp(120f))).roundToInt()
+        }
+
+        artContainer.layoutParams = LinearLayout.LayoutParams(artSize, artSize).apply {
+            if (isLandscape) {
+                marginEnd = dp(14f * scale).roundToInt()
+            } else {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12f * scale).roundToInt()
+            }
+        }
+        val artIconPad = (artSize * 0.28f).roundToInt()
+        artPlaceholderIcon.setPadding(artIconPad, artIconPad, artIconPad, artIconPad)
+        applyArtRoundedOutline(dp(22f * scale))
+
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (isLandscape) 16.5f else 18f) * scale)
+        (titleView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10f * scale).roundToInt()
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (isLandscape) 13f else 14f) * scale)
+        (artistView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(2f * scale).roundToInt()
+
+        (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(24f * scale).roundToInt().coerceAtLeast(dp(20f).roundToInt())
+            topMargin = dp(8f * scale).roundToInt()
+        }
+        posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+        durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+
+        val btnH = max(dp(42f).roundToInt(), dp((if (isLandscape) 44f else 48f) * scale).roundToInt())
+        val btnGap = dp(7f * scale).roundToInt()
+        playerSwitchContainer?.layoutParams = LinearLayout.LayoutParams(btnH, btnH).apply {
+            marginEnd = btnGap
+            topMargin = dp(10f * scale).roundToInt()
+        }
+        val swIconPad = dp(9f * scale).roundToInt()
+        playerSwitchIcon?.setPadding(swIconPad, swIconPad, swIconPad, swIconPad)
+        playerSwitchBadge?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f * scale)
+        playerSwitchBadge?.setPadding(dp(4f).roundToInt(), dp(1f).roundToInt(), dp(4f).roundToInt(), dp(1f).roundToInt())
+
+        applyStandardButtonMetrics(scale, btnHeightDp = if (isLandscape) 44f else 48f, topMarginDp = 10f)
+    }
+
+    private fun applyMiniPillMetrics(scale: Float) {
+        val hPad = dp(11f * scale).roundToInt()
+        val vPad = dp(9f * scale).roundToInt()
+        cardContainer.setPadding(hPad, vPad, hPad, dp(7f * scale).roundToInt())
+
+        val artSize = dp(46f * scale).roundToInt().coerceAtLeast(dp(36f).roundToInt())
+        artContainer.layoutParams = LinearLayout.LayoutParams(artSize, artSize).apply {
+            marginEnd = dp(9f * scale).roundToInt()
+        }
+        val artIconPad = dp(10f * scale).roundToInt()
+        artPlaceholderIcon.setPadding(artIconPad, artIconPad, artIconPad, artIconPad)
+        applyArtRoundedOutline(dp(12f * scale))
+
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f * scale)
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+
+        applySmallActionBtnSize(audioOutputBtn, 28f, 6f, scale, marginStartDp = 6f)
+        miniPrevBtn?.let { applySmallActionBtnSize(it, 28f, 6f, scale, marginStartDp = 4f) }
+        miniPlayBtn?.let { applySmallActionBtnSize(it, 36f, 8f, scale, marginStartDp = 4f) }
+        miniNextBtn?.let { applySmallActionBtnSize(it, 28f, 6f, scale, marginStartDp = 4f) }
+
+        (miniProgressTrack?.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(6f * scale).roundToInt()
     }
 
     private fun formatDuration(ms: Long): String {

@@ -25,6 +25,9 @@
     <string name="cd_play_pause">Пауза / воспроизведение</string>
     <string name="cd_next">Следующий</string>
     <string name="cd_check_updates">Проверить обновления</string>
+    <string name="cd_audio_output">Выбор медиавыхода</string>
+    <string name="cd_open_settings">Настройки</string>
+    <string name="cd_switch_player">Сменить плеер</string>
 
     <!-- Updates card -->
     <string name="updates_title">Обновления (GitHub Releases)</string>
@@ -57,6 +60,21 @@
     <string name="color_mode_custom">Свои</string>
     <string name="colors_accent_label">Акцент</string>
     <string name="colors_card_bg_label">Фон карточки</string>
+
+    <!-- Card styles & fallback blur -->
+    <string name="card_style_label">Стиль карточки</string>
+    <string name="style_compact">Компактный</string>
+    <string name="style_origin_card">Origin Card</string>
+    <string name="style_artwork_glass">Обложка на фоне</string>
+    <string name="style_vinyl">Пластинка</string>
+    <string name="style_mini_pill">Мини-пилюля</string>
+
+    <string name="fallback_blur_label">Запасной фон (без системного блюра)</string>
+    <string name="fallback_blur_hint_active">Работает на прошивках без системного блюра окон (например, AOSP). На этом устройстве включён нативный живой блюр.</string>
+    <string name="fallback_blur_hint_used">Прошивка не поддерживает системный блюр окон — выбери запасной фон ниже.</string>
+    <string name="fallback_dim">Затемнение</string>
+    <string name="fallback_album">Блюр обложки</string>
+    <string name="fallback_screenshot">Снимок экрана</string>
 
     <!-- Layout & gesture settings -->
     <string name="layout_title">Размер окна и зона жеста</string>
@@ -101,6 +119,8 @@
     <string name="auto_hide_off">Выкл</string>
     <string name="auto_hide_sec_fmt">%1$d с</string>
 
+    <string name="block_lockscreen_title">Блокировать на локскрине</string>
+    <string name="block_lockscreen_sub">Прятать полоску жеста и запрещать вызов меню на экране блокировки</string>
     <string name="hide_keyboard_title">Скрывать при клавиатуре</string>
     <string name="hide_keyboard_sub">Прятать полоску жеста и не открывать плеер при открытой клавиатуре</string>
     <string name="landscape_title">Горизонтальный режим</string>

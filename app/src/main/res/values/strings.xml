@@ -25,6 +25,9 @@
     <string name="cd_play_pause">Play or pause</string>
     <string name="cd_next">Next</string>
     <string name="cd_check_updates">Check for updates</string>
+    <string name="cd_audio_output">Audio output</string>
+    <string name="cd_open_settings">Open settings</string>
+    <string name="cd_switch_player">Switch player</string>
 
     <!-- Updates card -->
     <string name="updates_title">Updates (GitHub Releases)</string>
@@ -57,6 +60,21 @@
     <string name="color_mode_custom">Custom</string>
     <string name="colors_accent_label">Accent</string>
     <string name="colors_card_bg_label">Card background</string>
+
+    <!-- Card styles & fallback blur -->
+    <string name="card_style_label">Card style</string>
+    <string name="style_compact">Compact</string>
+    <string name="style_origin_card">Origin Card</string>
+    <string name="style_artwork_glass">Artwork Glass</string>
+    <string name="style_vinyl">Vinyl</string>
+    <string name="style_mini_pill">Mini Pill</string>
+
+    <string name="fallback_blur_label">Fallback backdrop (no system blur)</string>
+    <string name="fallback_blur_hint_active">Used only on ROMs without native cross-window blur (e.g. AOSP). Your device supports native live blur.</string>
+    <string name="fallback_blur_hint_used">Your system doesn\'t support live window blur — choose a fallback backdrop below.</string>
+    <string name="fallback_dim">Simple dim</string>
+    <string name="fallback_album">Album blur</string>
+    <string name="fallback_screenshot">Screen blur</string>
 
     <!-- Layout & gesture settings -->
     <string name="layout_title">Window size &amp; gesture zone</string>
@@ -101,6 +119,8 @@
     <string name="auto_hide_off">Off</string>
     <string name="auto_hide_sec_fmt">%1$ds</string>
 
+    <string name="block_lockscreen_title">Block on lock screen</string>
+    <string name="block_lockscreen_sub">Hide the trigger strip and prevent opening the panel while locked</string>
     <string name="hide_keyboard_title">Hide with keyboard</string>
     <string name="hide_keyboard_sub">Hide the trigger strip and avoid opening while typing</string>
     <string name="landscape_title">Landscape mode</string>

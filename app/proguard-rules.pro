@@ -11,5 +11,9 @@
 -keep class com.bgbxxx.originplayer.overlay.PlayerOverlayView { *; }
 -keep class com.bgbxxx.originplayer.overlay.ExpressiveButtonGroup { *; }
 -keep class com.bgbxxx.originplayer.overlay.WavySeekBarView { *; }
+-keep class com.bgbxxx.originplayer.overlay.VinylDiscView { *; }
+-keep class com.bgbxxx.originplayer.overlay.BackdropBlurView { *; }
 -keep enum com.bgbxxx.originplayer.theme.ColorSourceMode { *; }
 -keep enum com.bgbxxx.originplayer.data.EdgeSide { *; }
+-keep enum com.bgbxxx.originplayer.data.PlayerCardStyle { *; }
+-keep enum com.bgbxxx.originplayer.data.BlurFallbackMode { *; }

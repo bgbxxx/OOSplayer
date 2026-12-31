@@ -1,11 +1,18 @@
 package com.bgbxxx.originplayer.overlay
 
 import android.app.Dialog
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -20,9 +27,13 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.BlurFallbackMode
 import com.bgbxxx.originplayer.data.EdgeSide
+import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
+import com.bgbxxx.originplayer.media.AudioOutputHelper
+import com.bgbxxx.originplayer.media.AudioOutputType
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
 import com.bgbxxx.originplayer.service.EdgeAccessibilityService
@@ -48,6 +59,8 @@ class OverlayWindowManager(
 
     private val windowManager =
         service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val audioManager =
+        service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -59,23 +72,45 @@ class OverlayWindowManager(
     private var sizePreviewView: WindowSizePreviewView? = null
 
     private var screenInteractive: Boolean = queryScreenInteractive()
+    private var keyguardLocked: Boolean = queryKeyguardLocked()
     private var screenReceiverRegistered: Boolean = false
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val nextInteractive = when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> false
-                Intent.ACTION_SCREEN_ON -> true
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
+                    keyguardLocked = queryKeyguardLocked()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenInteractive = true
+                    keyguardLocked = queryKeyguardLocked()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = queryScreenInteractive()
+                    keyguardLocked = false
+                }
                 else -> return
             }
-            if (screenInteractive != nextInteractive) {
-                screenInteractive = nextInteractive
-                applyAllOverlays()
+            if (lastSettings.blockOnLockscreen && keyguardLocked && playerDialog != null) {
+                dismissPlayerOverlay(reapply = false)
             }
+            applyAllOverlays()
         }
+    }
+
+    private var currentOutputType: AudioOutputType = AudioOutputHelper.resolveCurrentOutputType(service)
+    private var audioCallbackRegistered: Boolean = false
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshAudioOutput()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshAudioOutput()
     }
 
     private var playerDialog: Dialog? = null
     private var playerOverlayView: PlayerOverlayView? = null
+    private var activeScreenshotBackdrop: Bitmap? = null
+    private var openingOverlayInProgress: Boolean = false
+    private var openRequestGeneration: Int = 0
+    private var playerCardStyle: PlayerCardStyle = PlayerCardStyle.COMPACT
     private var playerEdgeSide: EdgeSide = EdgeSide.RIGHT
     private var playerBaseX: Int = 0
     private var lastAppliedDragX: Int = Int.MIN_VALUE
@@ -103,10 +138,12 @@ class OverlayWindowManager(
 
     fun start() {
         screenInteractive = queryScreenInteractive()
+        keyguardLocked = queryKeyguardLocked()
         if (!screenReceiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
             }
             runCatching {
                 ContextCompat.registerReceiver(
@@ -140,6 +177,7 @@ class OverlayWindowManager(
             }.collect { bundle ->
                 runCatching {
                     val prevPaused = lastSettings.overlayPaused
+                    val prevStyle = lastSettings.cardStyle
                     lastSettings = bundle.settings
                     lastSessions = bundle.sessions
                     lastSelectedPkg = bundle.selectedPkg
@@ -152,6 +190,10 @@ class OverlayWindowManager(
                         if (bundle.settings.overlayPaused && playerDialog != null) {
                             dismissPlayerOverlay(reapply = false)
                         }
+                    }
+
+                    if (prevStyle != bundle.settings.cardStyle && playerDialog != null) {
+                        dismissPlayerOverlay(reapply = false)
                     }
 
                     if (bundle.preview.openPlayerSeq != lastOpenSeq) {
@@ -176,7 +218,10 @@ class OverlayWindowManager(
     }
 
     fun stop() {
+        openRequestGeneration++
+        openingOverlayInProgress = false
         mainHandler.removeCallbacks(refreshPreviewRunnable)
+        unregisterAudioCallback()
         if (screenReceiverRegistered) {
             screenReceiverRegistered = false
             runCatching { service.unregisterReceiver(screenStateReceiver) }
@@ -191,9 +236,37 @@ class OverlayWindowManager(
         _triggerAttached.value = false
     }
 
+    private fun registerAudioCallback() {
+        if (audioCallbackRegistered) return
+        currentOutputType = AudioOutputHelper.resolveCurrentOutputType(service)
+        runCatching {
+            audioManager?.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+            audioCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterAudioCallback() {
+        if (!audioCallbackRegistered) return
+        audioCallbackRegistered = false
+        runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
+    }
+
+    private fun refreshAudioOutput() {
+        val next = AudioOutputHelper.resolveCurrentOutputType(service)
+        if (next != currentOutputType) {
+            currentOutputType = next
+            applyAllOverlays()
+        }
+    }
+
     private fun queryScreenInteractive(): Boolean {
         val pm = service.getSystemService(Context.POWER_SERVICE) as? PowerManager
         return pm?.isInteractive ?: true
+    }
+
+    private fun queryKeyguardLocked(): Boolean {
+        val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return km?.isKeyguardLocked == true
     }
 
     private fun queryCrossWindowBlurEnabled(): Boolean =
@@ -232,6 +305,7 @@ class OverlayWindowManager(
 
     private fun applyAllOverlays() {
         val now = SystemClock.uptimeMillis()
+        keyguardLocked = queryKeyguardLocked()
         val (session, sessionIndex, sessionCount) = activeSessionInfo()
         val palette = PlayerThemeResolver.resolve(
             context = service,
@@ -240,14 +314,15 @@ class OverlayWindowManager(
             custom = lastSettings.toCustomColorConfig()
         )
 
-        val playerOpen = playerDialog != null
+        val playerOpen = playerDialog != null || openingOverlayInProgress
         val allowedInOrientation = !lastLandscape || lastSettings.allowLandscape
         val blockedByKeyboard = lastSettings.hideOnKeyboard && lastKeyboardVisible
+        val blockedByLockscreen = lastSettings.blockOnLockscreen && keyguardLocked
         val paused = lastSettings.overlayPaused
 
         val gestureHighlight = lastPreview.gestureZonePinned ||
             lastPreview.gestureZonePulseUntilMs > now
-        if (!playerOpen && ((!paused && !blockedByKeyboard && allowedInOrientation) || gestureHighlight)) {
+        if (!playerOpen && ((!paused && !blockedByKeyboard && !blockedByLockscreen && allowedInOrientation) || gestureHighlight)) {
             ensureEdgeTriggerAttached(gestureHighlight, isPlaying = session?.isPlaying == true)
         } else {
             removeEdgeTrigger()
@@ -272,7 +347,8 @@ class OverlayWindowManager(
             session = session,
             sessionIndex = sessionIndex,
             sessionCount = sessionCount,
-            liveBlurActive = liveBlurActive
+            liveBlurActive = liveBlurActive,
+            outputType = currentOutputType
         )
         _triggerAttached.value = edgeTriggerView != null
 
@@ -389,7 +465,8 @@ class OverlayWindowManager(
             bottomInsetPx = bottomInset,
             scaleFactor = lastSettings.scaleFactor,
             isLandscape = lastLandscape,
-            edgeSide = lastSettings.edgeSide
+            edgeSide = lastSettings.edgeSide,
+            cardStyle = lastSettings.cardStyle
         )
 
         val existing = sizePreviewView
@@ -428,10 +505,20 @@ class OverlayWindowManager(
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
+    private fun recycleActiveScreenshot() {
+        val bmp = activeScreenshotBackdrop ?: return
+        activeScreenshotBackdrop = null
+        runCatching {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
     private fun openPlayerOverlay(bypassGuards: Boolean = false) {
-        if (playerDialog != null) return
+        if (playerDialog != null || openingOverlayInProgress) return
         if (lastLandscape && !lastSettings.allowLandscape) return
+        keyguardLocked = queryKeyguardLocked()
         if (!bypassGuards && lastSettings.overlayPaused) return
+        if (!bypassGuards && lastSettings.blockOnLockscreen && keyguardLocked) return
         if (!bypassGuards && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
         removeSizePreview()
@@ -441,7 +528,56 @@ class OverlayWindowManager(
         _crossWindowBlurEnabled.value = liveBlurSupported
         val targetBlurPx = computeTargetBlurPx()
         val liveBlurActive = liveBlurSupported && targetBlurPx > 0
+        val cardStyle = lastSettings.cardStyle
+
+        val needsScreenshotFallback = !liveBlurActive &&
+            targetBlurPx > 0 &&
+            lastSettings.blurFallbackMode == BlurFallbackMode.SCREENSHOT_BLUR &&
+            cardStyle != PlayerCardStyle.ARTWORK_GLASS
+
+        if (needsScreenshotFallback) {
+            openingOverlayInProgress = true
+            val gen = ++openRequestGeneration
+            var finished = false
+            val timeoutRunnable = Runnable {
+                if (!finished && gen == openRequestGeneration) {
+                    finished = true
+                    openingOverlayInProgress = false
+                    showPlayerDialogNow(null, liveBlurActive, targetBlurPx)
+                }
+            }
+            mainHandler.postDelayed(timeoutRunnable, SCREENSHOT_TIMEOUT_MS)
+
+            service.captureScreenForBlur { bmp ->
+                mainHandler.post {
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    if (finished || gen != openRequestGeneration) {
+                        runCatching { if (bmp != null && !bmp.isRecycled) bmp.recycle() }
+                        return@post
+                    }
+                    finished = true
+                    openingOverlayInProgress = false
+                    showPlayerDialogNow(bmp, liveBlurActive, targetBlurPx)
+                }
+            }
+        } else {
+            showPlayerDialogNow(null, liveBlurActive, targetBlurPx)
+        }
+    }
+
+    private fun showPlayerDialogNow(
+        screenshotBackdrop: Bitmap?,
+        liveBlurActive: Boolean,
+        targetBlurPx: Int
+    ) {
+        if (playerDialog != null) {
+            runCatching { if (screenshotBackdrop != null && !screenshotBackdrop.isRecycled) screenshotBackdrop.recycle() }
+            return
+        }
+
         val edgeSide = lastSettings.edgeSide
+        val cardStyle = lastSettings.cardStyle
+        val isFullscreen = (cardStyle == PlayerCardStyle.ORIGIN_CARD)
 
         val (screenW, screenH, bottomInset) = computeScreenMetrics()
         val spec = PlayerOverlayGeometry.compute(
@@ -451,7 +587,8 @@ class OverlayWindowManager(
             bottomInsetPx = bottomInset,
             scaleFactor = lastSettings.scaleFactor,
             isLandscape = lastLandscape,
-            edgeSide = edgeSide
+            edgeSide = edgeSide,
+            cardStyle = cardStyle
         )
 
         val cardW = spec.cardRect.width().roundToInt().coerceAtLeast(1)
@@ -462,15 +599,21 @@ class OverlayWindowManager(
         val themedContext = ContextThemeWrapper(service, R.style.Theme_OriginBlurLayer)
         val shownAtMs = SystemClock.uptimeMillis()
         val dismissTravelPx = if (edgeSide == EdgeSide.LEFT) {
-            (baseX + cardW + dp(12f)).coerceAtLeast(cardW.toFloat())
+            (baseX + cardW + dp(16f)).coerceAtLeast(cardW.toFloat())
         } else {
-            (screenW - baseX + dp(12f)).coerceAtLeast(cardW.toFloat())
+            (screenW - baseX + dp(16f)).coerceAtLeast(cardW.toFloat())
         }
+
+        registerAudioCallback()
 
         val overlay = PlayerOverlayView(
             context = themedContext,
+            cardStyle = cardStyle,
             edgeSide = edgeSide,
+            isLandscape = lastLandscape,
+            layoutSpec = spec,
             dismissTravelPx = dismissTravelPx,
+            screenshotBackdrop = screenshotBackdrop,
             onDragChanged = { offsetOutward, windowAlpha ->
                 updatePlayerWindowDrag(offsetOutward, windowAlpha)
             },
@@ -487,7 +630,8 @@ class OverlayWindowManager(
             session = session,
             sessionIndex = sessionIndex,
             sessionCount = sessionCount,
-            liveBlurActive = liveBlurActive
+            liveBlurActive = liveBlurActive,
+            outputType = currentOutputType
         )
 
         runCatching {
@@ -511,6 +655,8 @@ class OverlayWindowManager(
                     playerOverlayView = null
                     lastAppliedDragX = Int.MIN_VALUE
                     lastAppliedDragAlpha = -1f
+                    unregisterAudioCallback()
+                    recycleActiveScreenshot()
                     applyAllOverlays()
                 }
             }
@@ -529,29 +675,44 @@ class OverlayWindowManager(
             )
             win.setGravity(Gravity.TOP or Gravity.START)
 
-            win.setBackgroundDrawable(overlay.windowBackgroundDrawable)
+            if (isFullscreen) {
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            } else {
+                win.setBackgroundDrawable(overlay.windowBackgroundDrawable)
+            }
             win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0)
 
             win.attributes = win.attributes.apply {
-                x = baseX
-                y = baseY
-                width = cardW
-                height = cardH
+                if (isFullscreen) {
+                    x = 0
+                    y = 0
+                    width = WindowManager.LayoutParams.MATCH_PARENT
+                    height = WindowManager.LayoutParams.MATCH_PARENT
+                    windowAnimations = R.style.OriginBlurWindowAnimCenter
+                } else {
+                    x = baseX
+                    y = baseY
+                    width = cardW
+                    height = cardH
+                    windowAnimations = if (edgeSide == EdgeSide.LEFT) {
+                        R.style.OriginBlurWindowAnimLeft
+                    } else {
+                        R.style.OriginBlurWindowAnim
+                    }
+                }
                 alpha = 1f
                 dimAmount = 0f
                 format = PixelFormat.TRANSLUCENT
-                windowAnimations = if (edgeSide == EdgeSide.LEFT) {
-                    R.style.OriginBlurWindowAnimLeft
-                } else {
-                    R.style.OriginBlurWindowAnim
-                }
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
 
+            recycleActiveScreenshot()
+            activeScreenshotBackdrop = screenshotBackdrop
+            playerCardStyle = cardStyle
             playerEdgeSide = edgeSide
-            playerBaseX = baseX
-            lastAppliedDragX = baseX
+            playerBaseX = if (isFullscreen) 0 else baseX
+            lastAppliedDragX = playerBaseX
             lastAppliedDragAlpha = 1f
             playerDialog = dialog
             playerOverlayView = overlay
@@ -562,6 +723,9 @@ class OverlayWindowManager(
             recordError("addPlayerOverlay", err)
             playerDialog = null
             playerOverlayView = null
+            unregisterAudioCallback()
+            runCatching { if (screenshotBackdrop != null && !screenshotBackdrop.isRecycled) screenshotBackdrop.recycle() }
+            recycleActiveScreenshot()
             applyAllOverlays()
         }
     }
@@ -576,11 +740,15 @@ class OverlayWindowManager(
 
     private fun updatePlayerWindowDrag(offsetOutwardPx: Float, windowAlpha: Float) {
         val win = playerDialog?.window ?: return
-        val clampedOutward = offsetOutwardPx.roundToInt().coerceAtLeast(0)
-        val newX = if (playerEdgeSide == EdgeSide.LEFT) {
-            playerBaseX - clampedOutward
+        val newX = if (playerCardStyle == PlayerCardStyle.ORIGIN_CARD) {
+            0
         } else {
-            playerBaseX + clampedOutward
+            val clampedOutward = offsetOutwardPx.roundToInt().coerceAtLeast(0)
+            if (playerEdgeSide == EdgeSide.LEFT) {
+                playerBaseX - clampedOutward
+            } else {
+                playerBaseX + clampedOutward
+            }
         }
         val newAlpha = windowAlpha.coerceIn(0f, 1f)
         val forceZeroAlpha = newAlpha == 0f && lastAppliedDragAlpha != 0f
@@ -600,12 +768,16 @@ class OverlayWindowManager(
     }
 
     private fun dismissPlayerOverlay(reapply: Boolean = true) {
+        openRequestGeneration++
+        openingOverlayInProgress = false
         val dialog = playerDialog ?: return
         playerDialog = null
         playerOverlayView = null
         lastAppliedDragX = Int.MIN_VALUE
         lastAppliedDragAlpha = -1f
+        unregisterAudioCallback()
         runCatching { dialog.dismiss() }
+        recycleActiveScreenshot()
         if (reapply) {
             applyAllOverlays()
         }
@@ -635,6 +807,7 @@ class OverlayWindowManager(
 
     companion object {
         private const val MAX_BLUR_RADIUS_PX = 140
+        private const val SCREENSHOT_TIMEOUT_MS = 280L
 
         private val _triggerAttached = MutableStateFlow(false)
         val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()
