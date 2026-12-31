@@ -797,6 +797,7 @@ private fun LayoutSettingsCard(
     onEdgeGlowToggle: (Boolean) -> Unit,
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
     onHideOnKeyboardToggle: (Boolean) -> Unit,
+    onEdgeGlowToggle: (Boolean) -> Unit = {},
     onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
     onTriggerOffsetChange: (Int) -> Unit,
