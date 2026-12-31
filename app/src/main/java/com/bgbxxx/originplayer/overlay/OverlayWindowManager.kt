@@ -1,5 +1,6 @@
 package com.bgbxxx.originplayer.overlay
 
+import android.app.Dialog
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -7,9 +8,13 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
+import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
@@ -25,9 +30,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// Pass-through overlay with FLAG_WATCH_OUTSIDE_TOUCH so underlying app stays clickable
+// Unified single-Dialog player overlay: card + live blur move 1:1 on the same SurfaceFlinger layer
 class OverlayWindowManager(
     private val service: EdgeAccessibilityService,
     private val prefs: PlayerPrefs
@@ -38,13 +44,14 @@ class OverlayWindowManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val liveBlurLayers = ProgressiveLiveBlurLayers(service) { tag, err ->
-        recordError(tag, err)
-    }
-
     private var edgeTriggerView: EdgeTriggerView? = null
     private var sizePreviewView: WindowSizePreviewView? = null
+
+    private var playerDialog: Dialog? = null
     private var playerOverlayView: PlayerOverlayView? = null
+    private var playerBaseX: Int = 0
+    private var lastAppliedDragX: Int = Int.MIN_VALUE
+    private var lastAppliedDragAlpha: Float = -1f
 
     private var lastOpenSeq = OverlayPreviewBus.state.value.openPlayerSeq
     private var lastSettings: PlayerSettings = prefs.read()
@@ -59,9 +66,10 @@ class OverlayWindowManager(
     private val blurEnabledListener = java.util.function.Consumer<Boolean> { enabled ->
         _crossWindowBlurEnabled.value = enabled
         mainHandler.post {
-            if (playerOverlayView != null && !enabled) {
-                liveBlurLayers.dismiss()
-            }
+            val win = playerDialog?.window ?: return@post
+            val radius = if (enabled) computeTargetBlurPx() else 0
+            runCatching { win.setBackgroundBlurRadius(radius) }
+            applyAllOverlays()
         }
     }
 
@@ -108,8 +116,8 @@ class OverlayWindowManager(
 
     fun onConfigurationChanged() {
         mainHandler.post {
-            if (playerOverlayView != null) {
-                removePlayerOverlay()
+            if (playerDialog != null) {
+                dismissPlayerOverlay()
             }
             applyAllOverlays()
         }
@@ -121,7 +129,7 @@ class OverlayWindowManager(
             windowManager.removeCrossWindowBlurEnabledListener(blurEnabledListener)
         }
         scope.cancel()
-        removePlayerOverlay()
+        dismissPlayerOverlay()
         removeSizePreview()
         removeEdgeTrigger()
         _triggerAttached.value = false
@@ -167,7 +175,7 @@ class OverlayWindowManager(
             custom = lastSettings.toCustomColorConfig()
         )
 
-        val playerOpen = playerOverlayView != null
+        val playerOpen = playerDialog != null
         val allowedInOrientation = !lastLandscape || lastSettings.allowLandscape
         val blockedByKeyboard = lastSettings.hideOnKeyboard && lastKeyboardVisible
 
@@ -188,11 +196,11 @@ class OverlayWindowManager(
             removeSizePreview()
         }
 
+        val liveBlurActive = _crossWindowBlurEnabled.value && computeTargetBlurPx() > 0
         playerOverlayView?.bindState(
             settings = lastSettings,
             session = session,
-            isLandscape = lastLandscape,
-            liveBlurActive = _crossWindowBlurEnabled.value && computeTargetBlurPx() > 0
+            liveBlurActive = liveBlurActive
         )
         _triggerAttached.value = edgeTriggerView != null
         _sizePreviewAttached.value = sizePreviewView != null
@@ -314,7 +322,7 @@ class OverlayWindowManager(
     }
 
     private fun openPlayerOverlay(bypassKeyboardGuard: Boolean = false) {
-        if (playerOverlayView != null) return
+        if (playerDialog != null) return
         if (lastLandscape && !lastSettings.allowLandscape) return
         if (!bypassKeyboardGuard && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
@@ -336,67 +344,120 @@ class OverlayWindowManager(
             isLandscape = lastLandscape
         )
 
-        if (liveBlurActive) {
-            liveBlurLayers.show(spec, screenW, screenH, targetBlurPx)
-        }
+        val cardW = spec.cardRect.width().roundToInt().coerceAtLeast(1)
+        val cardH = spec.cardRect.height().roundToInt().coerceAtLeast(1)
+        val baseX = spec.cardRect.left.roundToInt()
+        val baseY = spec.cardRect.top.roundToInt()
+
+        val themedContext = ContextThemeWrapper(service, R.style.Theme_OriginBlurLayer)
+        val shownAtMs = SystemClock.uptimeMillis()
 
         val overlay = PlayerOverlayView(
-            context = service,
-            onDismissStarted = {
-                liveBlurLayers.dismiss()
+            context = themedContext,
+            onDragChanged = { offsetX, windowAlpha ->
+                updatePlayerWindowDrag(offsetX, windowAlpha)
             },
-            onDismissFinished = {
-                removePlayerOverlay()
-                applyAllOverlays()
+            onDismissRequested = {
+                dismissPlayerOverlay()
             }
         )
         overlay.bindState(
             settings = lastSettings,
             session = activeSession(),
-            isLandscape = lastLandscape,
             liveBlurActive = liveBlurActive
         )
-        overlay.prepareForEnter()
-
-        val cardW = spec.cardRect.width().roundToInt().coerceAtLeast(1)
-        val cardH = spec.cardRect.height().roundToInt().coerceAtLeast(1)
-
-        // Position the overlay window directly over the menu card and watch outside touches
-        // so touches elsewhere pass straight through to the app AND dismiss the menu.
-        val lp = WindowManager.LayoutParams(
-            cardW,
-            cardH,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = spec.cardRect.left.roundToInt()
-            y = spec.cardRect.top.roundToInt()
-            layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        }
 
         runCatching {
-            windowManager.addView(overlay, lp)
+            val dialog = object : Dialog(themedContext, R.style.Theme_OriginBlurLayer) {
+                override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                    if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        if (SystemClock.uptimeMillis() - shownAtMs > 120L) {
+                            dismissPlayerOverlay()
+                        }
+                        return true
+                    }
+                    return super.dispatchTouchEvent(ev)
+                }
+            }
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            dialog.setCancelable(false)
+            dialog.setCanceledOnTouchOutside(false)
+            dialog.setContentView(overlay)
+
+            val win = dialog.window ?: error("Dialog window is null")
+            win.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+            win.setDecorFitsSystemWindows(false)
+            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.addFlags(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            )
+            win.setGravity(Gravity.TOP or Gravity.START)
+
+            // Attach the card's rounded GradientDrawable as the window background so
+            // DecorView binds BackgroundBlurDrawable to the exact card outline & moves with it 1:1.
+            win.setBackgroundDrawable(overlay.windowBackgroundDrawable)
+            win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0)
+
+            win.attributes = win.attributes.apply {
+                x = baseX
+                y = baseY
+                width = cardW
+                height = cardH
+                alpha = 1f
+                dimAmount = 0f
+                format = PixelFormat.TRANSLUCENT
+                windowAnimations = R.style.OriginBlurWindowAnim
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+
+            playerBaseX = baseX
+            lastAppliedDragX = baseX
+            lastAppliedDragAlpha = 1f
+            playerDialog = dialog
             playerOverlayView = overlay
+
+            dialog.show()
             clearError()
         }.onFailure { err ->
             recordError("addPlayerOverlay", err)
-            liveBlurLayers.dismiss()
+            playerDialog = null
             playerOverlayView = null
             applyAllOverlays()
         }
     }
 
-    private fun removePlayerOverlay() {
-        liveBlurLayers.dismiss()
-        val view = playerOverlayView ?: return
+    private fun updatePlayerWindowDrag(offsetX: Float, windowAlpha: Float) {
+        val win = playerDialog?.window ?: return
+        val newX = playerBaseX + offsetX.roundToInt().coerceAtLeast(0)
+        val newAlpha = windowAlpha.coerceIn(0.25f, 1f)
+        if (newX == lastAppliedDragX && abs(newAlpha - lastAppliedDragAlpha) < 0.01f) return
+
+        lastAppliedDragX = newX
+        lastAppliedDragAlpha = newAlpha
+
+        runCatching {
+            val lp = win.attributes
+            lp.x = newX
+            lp.alpha = newAlpha
+            win.attributes = lp
+        }.onFailure { err ->
+            recordError("dragPlayerOverlay", err)
+        }
+    }
+
+    private fun dismissPlayerOverlay() {
+        val dialog = playerDialog ?: return
+        playerDialog = null
         playerOverlayView = null
-        runCatching { windowManager.removeViewImmediate(view) }
+        lastAppliedDragX = Int.MIN_VALUE
+        lastAppliedDragAlpha = -1f
+        runCatching { dialog.dismiss() }
+        applyAllOverlays()
     }
 
     private fun dp(value: Float): Float =

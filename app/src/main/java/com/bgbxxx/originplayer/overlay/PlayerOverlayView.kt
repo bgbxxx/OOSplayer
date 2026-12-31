@@ -1,5 +1,6 @@
 package com.bgbxxx.originplayer.overlay
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -16,18 +17,12 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewOutlineProvider
-import android.view.ViewTreeObserver
-import android.view.WindowInsets
-import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
-import androidx.dynamicanimation.animation.DynamicAnimation
-import androidx.dynamicanimation.animation.FloatValueHolder
-import androidx.dynamicanimation.animation.SpringAnimation
-import androidx.dynamicanimation.animation.SpringForce
 import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
@@ -38,11 +33,15 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-// Neutral translucent card border + ACTION_OUTSIDE dismiss + no edge glow
+/**
+ * Pure View MD3E player content hosted directly inside the unified blur Dialog window.
+ * Exposes `windowBackgroundDrawable` so DecorView clips BackgroundBlurDrawable to the
+ * exact card rounded rect — blur and card stay locked 1:1 during enter, drag, and dismiss.
+ */
 class PlayerOverlayView(
     context: Context,
-    private val onDismissStarted: () -> Unit,
-    private val onDismissFinished: () -> Unit
+    private val onDragChanged: (offsetX: Float, windowAlpha: Float) -> Unit,
+    private val onDismissRequested: () -> Unit
 ) : FrameLayout(context) {
 
     private val cardContainer = LinearLayout(context)
@@ -69,23 +68,26 @@ class PlayerOverlayView(
     private lateinit var nextBtn: ExpressiveButtonGroup.ExpressiveButton
     private lateinit var likeBtn: ExpressiveButtonGroup.ExpressiveButton
 
-    private val cardBg = GradientDrawable()
+    private val cardBg = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+    }
+    val windowBackgroundDrawable: GradientDrawable = cardBg
+
     private val sourcePillBg = GradientDrawable()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var enterSpring: SpringAnimation? = null
-    private var restSpring: SpringAnimation? = null
+    private var snapBackAnimator: ValueAnimator? = null
 
     private var currentSettings: PlayerSettings = PlayerSettings()
     private var currentSession: MediaSessionSnapshot? = null
-    private var currentIsLandscape: Boolean = false
     private var liveBlurActive: Boolean = true
-    private var currentSpec: OverlayLayoutSpec? = null
+    private var layoutInitialized: Boolean = false
     private var isDismissing: Boolean = false
-    private var enterPending: Boolean = false
 
-    private var dragStartX = 0f
-    private var dragStartY = 0f
+    private var dragStartRawX = 0f
+    private var dragStartRawY = 0f
+    private var currentDragOffsetX = 0f
+    private var currentWindowAlpha = 1f
     private var draggingCard = false
     private var velocityTracker: VelocityTracker? = null
 
@@ -114,35 +116,16 @@ class PlayerOverlayView(
         )
     }
 
-    fun prepareForEnter() {
-        enterPending = true
-        cardContainer.alpha = 0f
-        cardContainer.translationX = dp(96f)
-        cardContainer.scaleX = 0.96f
-        cardContainer.scaleY = 0.96f
-    }
-
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         mainHandler.removeCallbacks(positionTicker)
         mainHandler.postDelayed(positionTicker, 450L)
-
-        if (enterPending) {
-            enterPending = false
-            viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    viewTreeObserver.removeOnPreDrawListener(this)
-                    startSilkyEnterAnimation()
-                    return true
-                }
-            })
-        }
     }
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(positionTicker)
-        enterSpring?.cancel()
-        restSpring?.cancel()
+        snapBackAnimator?.cancel()
+        snapBackAnimator = null
         recycleVelocityTracker()
         super.onDetachedFromWindow()
     }
@@ -158,14 +141,15 @@ class PlayerOverlayView(
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            dismissAnimated()
+            triggerDismiss()
             return true
         }
         if (isDismissing) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                dragStartX = event.rawX
-                dragStartY = event.rawY
+                snapBackAnimator?.cancel()
+                dragStartRawX = event.rawX - currentDragOffsetX
+                dragStartRawY = event.rawY
                 draggingCard = false
                 recycleVelocityTracker()
                 ensureVelocityTracker().addMovement(event)
@@ -173,8 +157,8 @@ class PlayerOverlayView(
             }
             MotionEvent.ACTION_MOVE -> {
                 ensureVelocityTracker().addMovement(event)
-                val dx = event.rawX - dragStartX
-                val dy = abs(event.rawY - dragStartY)
+                val dx = event.rawX - dragStartRawX
+                val dy = abs(event.rawY - dragStartRawY)
                 if (dx > touchSlopPx && dx > dy * 0.85f) {
                     buttonGroup.clearPressedButton()
                     draggingCard = true
@@ -192,7 +176,7 @@ class PlayerOverlayView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            dismissAnimated()
+            triggerDismiss()
             return true
         }
         if (isDismissing) return true
@@ -200,24 +184,26 @@ class PlayerOverlayView(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                dragStartX = event.rawX
-                dragStartY = event.rawY
+                snapBackAnimator?.cancel()
+                dragStartRawX = event.rawX - currentDragOffsetX
+                dragStartRawY = event.rawY
                 draggingCard = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.rawX - dragStartX
-                val dy = abs(event.rawY - dragStartY)
+                val dx = event.rawX - dragStartRawX
+                val dy = abs(event.rawY - dragStartRawY)
                 if (!draggingCard && dx > touchSlopPx && dx > dy * 0.85f) {
                     buttonGroup.clearPressedButton()
                     draggingCard = true
                 }
                 if (draggingCard) {
                     val tx = dx.coerceAtLeast(0f)
-                    cardContainer.translationX = tx
-                    val fadeRange = max(cardContainer.width.toFloat(), dp(180f))
+                    val fadeRange = max(width.toFloat(), dp(180f))
                     val dragFrac = (tx / fadeRange).coerceIn(0f, 1f)
-                    cardContainer.alpha = (1f - dragFrac * 0.65f).coerceIn(0.35f, 1f)
+                    currentDragOffsetX = tx
+                    currentWindowAlpha = (1f - dragFrac * 0.55f).coerceIn(0.45f, 1f)
+                    onDragChanged(currentDragOffsetX, currentWindowAlpha)
                 }
                 return true
             }
@@ -229,14 +215,14 @@ class PlayerOverlayView(
 
                 if (draggingCard) {
                     draggingCard = false
-                    val tx = cardContainer.translationX
-                    val shouldDismiss = tx > cardContainer.width * 0.16f ||
+                    val tx = currentDragOffsetX
+                    val shouldDismiss = tx > width * 0.16f ||
                         tx > dismissMinDragPx ||
                         (vx > dismissVelocityPxPerSec && tx > dp(10f))
                     if (shouldDismiss) {
-                        dismissAnimated()
+                        triggerDismiss()
                     } else {
-                        animateCardToRest()
+                        animateSnapBack()
                     }
                 }
                 return true
@@ -245,7 +231,7 @@ class PlayerOverlayView(
                 recycleVelocityTracker()
                 if (draggingCard) {
                     draggingCard = false
-                    animateCardToRest()
+                    animateSnapBack()
                 }
                 return true
             }
@@ -253,9 +239,40 @@ class PlayerOverlayView(
         return super.onTouchEvent(event)
     }
 
+    private fun triggerDismiss() {
+        if (isDismissing) return
+        isDismissing = true
+        snapBackAnimator?.cancel()
+        onDismissRequested()
+    }
+
+    private fun animateSnapBack() {
+        snapBackAnimator?.cancel()
+        val startTx = currentDragOffsetX
+        val startAlpha = currentWindowAlpha
+        if (startTx <= 0.5f && startAlpha >= 0.99f) {
+            currentDragOffsetX = 0f
+            currentWindowAlpha = 1f
+            onDragChanged(0f, 1f)
+            return
+        }
+        snapBackAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+            duration = 140L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                currentDragOffsetX = startTx * f
+                currentWindowAlpha = 1f - (1f - startAlpha) * f
+                onDragChanged(currentDragOffsetX, currentWindowAlpha)
+            }
+            start()
+        }
+    }
+
     private fun buildCardHierarchy() {
+        // Window background handles the rounded blur + dark fill + neutral stroke.
         cardContainer.orientation = LinearLayout.VERTICAL
-        cardContainer.background = cardBg
+        cardContainer.background = null
         cardContainer.clipToPadding = false
         cardContainer.clipChildren = false
         cardContainer.isClickable = true
@@ -387,18 +404,15 @@ class PlayerOverlayView(
     fun bindState(
         settings: PlayerSettings,
         session: MediaSessionSnapshot?,
-        isLandscape: Boolean,
         liveBlurActive: Boolean = true
     ) {
-        val layoutDirty = currentSpec == null ||
+        val layoutDirty = !layoutInitialized ||
             currentSettings.scaleFactor != settings.scaleFactor ||
-            currentIsLandscape != isLandscape ||
             (currentSession?.isPlaying != session?.isPlaying) ||
             (currentSession?.hasLikeAction != session?.hasLikeAction)
 
         currentSettings = settings
         currentSession = session
-        currentIsLandscape = isLandscape
         this.liveBlurActive = liveBlurActive
 
         val palette = PlayerThemeResolver.resolve(
@@ -418,13 +432,14 @@ class PlayerOverlayView(
         session: MediaSessionSnapshot?,
         settings: PlayerSettings
     ) {
-        val scale = settings.scaleFactor
+        val scale = settings.scaleFactor.coerceIn(0.75f, 1.25f)
 
-        val surfaceAlpha = if (liveBlurActive) 206 else 234
+        // Translucent dark MD3E fill + neutral translucent white border (never tinted by theme)
+        val surfaceAlpha = if (liveBlurActive) 196 else 234
         cardBg.setColor(ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, surfaceAlpha))
         cardBg.cornerRadius = dp(28f * scale)
-        // Neutral translucent white border — never tinted by theme accent
         cardBg.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 72))
+        cardBg.invalidateSelf()
 
         sourcePillBg.setColor(palette.surfacePillArgb)
         sourcePillBg.cornerRadius = dp(12f * scale)
@@ -502,33 +517,9 @@ class PlayerOverlayView(
         seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = dur > 0L)
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        applyLayoutMetrics()
-    }
-
     private fun applyLayoutMetrics() {
-        val w = if (width > 0) width else resources.displayMetrics.widthPixels
-        val h = if (height > 0) height else resources.displayMetrics.heightPixels
-        if (w <= 0 || h <= 0) return
-
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        val bottomInset = wm?.currentWindowMetrics
-            ?.windowInsets
-            ?.getInsets(WindowInsets.Type.systemBars())
-            ?.bottom ?: 0
-
-        val spec = PlayerOverlayGeometry.compute(
-            screenWidthPx = w,
-            screenHeightPx = h,
-            density = resources.displayMetrics.density,
-            bottomInsetPx = bottomInset,
-            scaleFactor = currentSettings.scaleFactor,
-            isLandscape = currentIsLandscape
-        )
-        currentSpec = spec
-
-        val scale = spec.scaleFactor
+        layoutInitialized = true
+        val scale = currentSettings.scaleFactor.coerceIn(0.75f, 1.25f)
         val pad = dp(15f * scale).roundToInt()
         cardContainer.setPadding(pad, pad, pad, pad)
 
@@ -583,72 +574,6 @@ class PlayerOverlayView(
         playPauseBtn.pressedCornerRadiusPx = dp(11f * scale)
 
         buttonGroup.updateMetrics(heightPx = btnH, gapPx = btnGap, iconPaddingPx = iconPad)
-    }
-
-    private fun startSilkyEnterAnimation() {
-        enterSpring?.cancel()
-        val startOffset = dp(96f)
-        cardContainer.setLayerType(LAYER_TYPE_HARDWARE, null)
-        cardContainer.translationX = startOffset
-        cardContainer.scaleX = 0.96f
-        cardContainer.scaleY = 0.96f
-        cardContainer.alpha = 0f
-
-        val holder = FloatValueHolder(0f)
-        enterSpring = SpringAnimation(holder).apply {
-            spring = SpringForce(1000f).apply {
-                dampingRatio = 0.80f
-                stiffness = 460f
-            }
-            addUpdateListener { _, value, _ ->
-                val p = (value / 1000f).coerceIn(0f, 1.15f)
-                val pClamped = p.coerceIn(0f, 1f)
-                val easedAlpha = (p / 0.38f).coerceIn(0f, 1f)
-                cardContainer.alpha = easedAlpha
-                cardContainer.translationX = startOffset * (1f - p)
-                val s = 0.96f + 0.04f * pClamped
-                cardContainer.scaleX = s
-                cardContainer.scaleY = s
-            }
-            addEndListener { _, _, _, _ ->
-                cardContainer.setLayerType(LAYER_TYPE_NONE, null)
-                cardContainer.alpha = 1f
-                cardContainer.translationX = 0f
-                cardContainer.scaleX = 1f
-                cardContainer.scaleY = 1f
-            }
-            start()
-        }
-    }
-
-    private fun animateCardToRest() {
-        restSpring?.cancel()
-        cardContainer.animate().alpha(1f).setDuration(120L).start()
-        restSpring = SpringAnimation(cardContainer, DynamicAnimation.TRANSLATION_X, 0f).apply {
-            spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
-            spring.stiffness = SpringForce.STIFFNESS_MEDIUM
-            start()
-        }
-    }
-
-    fun dismissAnimated() {
-        if (isDismissing) return
-        isDismissing = true
-        enterSpring?.cancel()
-        restSpring?.cancel()
-        onDismissStarted()
-        cardContainer.setLayerType(LAYER_TYPE_HARDWARE, null)
-        val targetX = max(cardContainer.width.toFloat(), dp(180f))
-        cardContainer.animate().cancel()
-        cardContainer.animate()
-            .translationX(targetX)
-            .alpha(0f)
-            .setDuration(140L)
-            .withEndAction {
-                cardContainer.setLayerType(LAYER_TYPE_NONE, null)
-                onDismissFinished()
-            }
-            .start()
     }
 
     private fun formatDuration(ms: Long): String {
