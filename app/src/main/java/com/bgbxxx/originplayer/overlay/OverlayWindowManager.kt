@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+// Pass-through overlay with FLAG_WATCH_OUTSIDE_TOUCH so underlying app stays clickable
 class OverlayWindowManager(
     private val service: EdgeAccessibilityService,
     private val prefs: PlayerPrefs
@@ -170,16 +171,14 @@ class OverlayWindowManager(
         val allowedInOrientation = !lastLandscape || lastSettings.allowLandscape
         val blockedByKeyboard = lastSettings.hideOnKeyboard && lastKeyboardVisible
 
-        // 1. Edge trigger strip (blocks system Back gesture inside this region)
         val gestureHighlight = lastPreview.gestureZonePinned ||
             lastPreview.gestureZonePulseUntilMs > now
         if (!playerOpen && ((!blockedByKeyboard && allowedInOrientation) || gestureHighlight)) {
-            ensureEdgeTriggerAttached(palette.accentArgb, gestureHighlight)
+            ensureEdgeTriggerAttached(gestureHighlight)
         } else {
             removeEdgeTrigger()
         }
 
-        // 2. Window size preview overlay (non-touchable, exact MD3E bounds)
         val showSizePreview = !playerOpen && (
             lastPreview.windowSizePinned || lastPreview.windowSizePulseUntilMs > now
             )
@@ -189,7 +188,6 @@ class OverlayWindowManager(
             removeSizePreview()
         }
 
-        // 3. Live update interactive player overlay metadata/state if open (without touching blur windows)
         playerOverlayView?.bindState(
             settings = lastSettings,
             session = session,
@@ -199,7 +197,6 @@ class OverlayWindowManager(
         _triggerAttached.value = edgeTriggerView != null
         _sizePreviewAttached.value = sizePreviewView != null
 
-        // Schedule auto-refresh when transient preview pulses expire
         mainHandler.removeCallbacks(refreshPreviewRunnable)
         val nextExpiry = listOf(
             lastPreview.gestureZonePulseUntilMs,
@@ -210,7 +207,7 @@ class OverlayWindowManager(
         }
     }
 
-    private fun ensureEdgeTriggerAttached(accentArgb: Int, highlightPreview: Boolean) {
+    private fun ensureEdgeTriggerAttached(highlightPreview: Boolean) {
         val widthPx = dp(lastSettings.triggerWidthDp.toFloat()).roundToInt()
         val heightPx = dp(lastSettings.triggerHeightDp.coerceIn(72, 200).toFloat()).roundToInt()
         val bottomOffsetPx = dp(lastSettings.triggerBottomOffsetDp.toFloat()).roundToInt()
@@ -238,7 +235,6 @@ class OverlayWindowManager(
                 openPlayerOverlay()
             }
             view.updateStyle(
-                accentColorArgb = accentArgb,
                 highlightPreview = highlightPreview,
                 showSubtleIndicator = lastSettings.showEdgeIndicator
             )
@@ -251,7 +247,6 @@ class OverlayWindowManager(
             }
         } else {
             existing.updateStyle(
-                accentColorArgb = accentArgb,
                 highlightPreview = highlightPreview,
                 showSubtleIndicator = lastSettings.showEdgeIndicator
             )
@@ -323,7 +318,6 @@ class OverlayWindowManager(
         if (lastLandscape && !lastSettings.allowLandscape) return
         if (!bypassKeyboardGuard && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
-        // Remove trigger & preview cleanly before attaching progressive blur + card
         removeSizePreview()
         removeEdgeTrigger()
 
@@ -342,17 +336,13 @@ class OverlayWindowManager(
             isLandscape = lastLandscape
         )
 
-        // 1. Attach 4 concentric progressive live blur rings BELOW the player overlay.
-        //    Their fade-in runs natively on SurfaceFlinger (zero updateViewLayout IPC).
         if (liveBlurActive) {
             liveBlurLayers.show(spec, screenW, screenH, targetBlurPx)
         }
 
-        // 2. Attach completely transparent PlayerOverlayView ABOVE the blur rings (un-dimmed, no fullscreen blur).
         val overlay = PlayerOverlayView(
             context = service,
             onDismissStarted = {
-                // Start native 135ms fade-out of blur rings in sync with card slide-out
                 liveBlurLayers.dismiss()
             },
             onDismissFinished = {
@@ -368,16 +358,24 @@ class OverlayWindowManager(
         )
         overlay.prepareForEnter()
 
+        val cardW = spec.cardRect.width().roundToInt().coerceAtLeast(1)
+        val cardH = spec.cardRect.height().roundToInt().coerceAtLeast(1)
+
+        // Position the overlay window directly over the menu card and watch outside touches
+        // so touches elsewhere pass straight through to the app AND dismiss the menu.
         val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            cardW,
+            cardH,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            x = spec.cardRect.left.roundToInt()
+            y = spec.cardRect.top.roundToInt()
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }

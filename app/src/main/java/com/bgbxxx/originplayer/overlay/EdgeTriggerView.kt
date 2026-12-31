@@ -25,26 +25,29 @@ class EdgeTriggerView(
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
+        color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 56)
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(2f)
+        strokeWidth = dp(1.8f)
+        color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 210)
     }
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
+        color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 138)
     }
     private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
+        color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 235)
     }
 
     private val cornerRadii = FloatArray(8)
     private val swipeThresholdPx = dp(24f)
     private val maxExclusionHeightPx = dp(200f).toInt()
 
-    private var accentArgb: Int = 0xFFF9B4C7.toInt()
     private var previewHighlighted: Boolean = false
     private var subtleIndicator: Boolean = false
 
@@ -56,36 +59,23 @@ class EdgeTriggerView(
         isClickable = true
         isFocusable = false
         val r = dp(14f)
-        // Round top-left and bottom-left corners, flush on right screen edge
         cornerRadii[0] = r; cornerRadii[1] = r
         cornerRadii[2] = 0f; cornerRadii[3] = 0f
         cornerRadii[4] = 0f; cornerRadii[5] = 0f
         cornerRadii[6] = r; cornerRadii[7] = r
-        updatePaints()
     }
 
     fun updateStyle(
-        accentColorArgb: Int,
         highlightPreview: Boolean,
         showSubtleIndicator: Boolean
     ) {
-        val changed = accentArgb != accentColorArgb ||
-            previewHighlighted != highlightPreview ||
+        val changed = previewHighlighted != highlightPreview ||
             subtleIndicator != showSubtleIndicator
-        accentArgb = accentColorArgb
         previewHighlighted = highlightPreview
         subtleIndicator = showSubtleIndicator
         if (changed) {
-            updatePaints()
             invalidate()
         }
-    }
-
-    private fun updatePaints() {
-        fillPaint.color = ColorUtils.setAlphaComponent(accentArgb, 84)
-        strokePaint.color = ColorUtils.setAlphaComponent(accentArgb, 235)
-        indicatorPaint.color = ColorUtils.setAlphaComponent(accentArgb, 130)
-        chevronPaint.color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 230)
     }
 
     override fun onAttachedToWindow() {
@@ -104,10 +94,6 @@ class EdgeTriggerView(
         applySystemGestureExclusion()
     }
 
-    /**
-     * Blocks the Android system Back gesture inside this edge trigger strip.
-     * Android enforces a 200dp vertical cap per screen edge.
-     */
     private fun applySystemGestureExclusion() {
         if (width <= 0 || height <= 0) return
         val clampedH = height.coerceAtMost(maxExclusionHeightPx.coerceAtLeast(1))
@@ -138,7 +124,6 @@ class EdgeTriggerView(
                 canvas.drawPath(zonePath, fillPaint)
                 canvas.drawPath(zonePath, strokePaint)
 
-                // Draw small inward chevron cue in the center of the blocked strip
                 val cx = width * 0.54f
                 val cy = height * 0.5f
                 val arm = dp(4.5f).coerceAtMost(width * 0.28f)

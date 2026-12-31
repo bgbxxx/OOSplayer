@@ -1038,27 +1038,7 @@ private fun LayoutSettingsCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Свечение края экрана", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Мягкая акцентная подсветка при открытии",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = settings.edgeGlowEnabled,
-                    onCheckedChange = onEdgeGlowToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = onAccent,
-                        checkedTrackColor = accent
-                    )
-                )
-            }
+            // Edge glow row removed
 
             FilledTonalButton(
                 onClick = onTestOverlayClick,

@@ -16,7 +16,7 @@ data class PlayerSettings(
     val blurRadiusDp: Int = 22,
     val scaleFactor: Float = 1.0f,
     val allowLandscape: Boolean = false,
-    val edgeGlowEnabled: Boolean = true,
+    // edgeGlowEnabled removed
     val triggerWidthDp: Int = 22,
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
@@ -52,7 +52,6 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
-                .putBoolean(KEY_EDGE_GLOW, next.edgeGlowEnabled)
                 .putInt(KEY_TRIGGER_WIDTH, next.triggerWidthDp)
                 .putInt(KEY_TRIGGER_HEIGHT, next.triggerHeightDp)
                 .putInt(KEY_TRIGGER_OFFSET, next.triggerBottomOffsetDp)
@@ -73,7 +72,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_BLUR_RADIUS_DP = "blur_radius_dp"
         private const val KEY_SCALE_FACTOR = "scale_factor"
         private const val KEY_ALLOW_LANDSCAPE = "allow_landscape"
-        private const val KEY_EDGE_GLOW = "edge_glow"
+        // KEY_EDGE_GLOW removed
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
@@ -109,7 +108,6 @@ class PlayerPrefs(context: Context) {
                 blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
                 scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),
-                edgeGlowEnabled = prefs.getBoolean(KEY_EDGE_GLOW, true),
                 triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 22).coerceIn(12, 40),
                 triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140).coerceIn(72, 200),
                 triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320),
