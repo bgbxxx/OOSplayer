@@ -47,10 +47,14 @@ data class MediaSessionSnapshot(
 
 class MediaHubService : NotificationListenerService() {
 
-    private sealed interface LikeMechanism {
-        data class Custom(val action: PlaybackState.CustomAction, val liked: Boolean) : LikeMechanism
-        data class RatingToggle(val ratingType: Int, val liked: Boolean) : LikeMechanism
-        data class NotificationPending(val action: Notification.Action, val liked: Boolean) : LikeMechanism
+    private data class LikeCandidates(
+        val notificationAction: Notification.Action?,
+        val customAction: PlaybackState.CustomAction?,
+        val ratingType: Int?,
+        val isLiked: Boolean
+    ) {
+        val available: Boolean
+            get() = notificationAction != null || customAction != null || ratingType != null
     }
 
     private var mediaSessionManager: MediaSessionManager? = null
@@ -174,13 +178,7 @@ class MediaHubService : NotificationListenerService() {
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: label
 
-            val likeMech = resolveLikeMechanism(controller)
-            val liked = when (likeMech) {
-                is LikeMechanism.Custom -> likeMech.liked
-                is LikeMechanism.RatingToggle -> likeMech.liked
-                is LikeMechanism.NotificationPending -> likeMech.liked
-                null -> false
-            }
+            val likeCandidates = resolveLikeCandidates(controller)
 
             MediaSessionSnapshot(
                 packageName = pkg,
@@ -193,8 +191,8 @@ class MediaHubService : NotificationListenerService() {
                 durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
                 lastPositionUpdateMs = state?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime(),
                 playbackSpeed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
-                hasLikeAction = likeMech != null,
-                isLiked = liked
+                hasLikeAction = likeCandidates.available,
+                isLiked = likeCandidates.isLiked
             )
         }
 
@@ -216,39 +214,38 @@ class MediaHubService : NotificationListenerService() {
         return resolved
     }
 
-    private fun resolveLikeMechanism(controller: MediaController): LikeMechanism? {
+    private fun resolveLikeCandidates(controller: MediaController): LikeCandidates {
         val state = controller.playbackState
         val meta = controller.metadata
-        val ratingLiked = readLikedFromMetadata(meta)
 
-        // 1. PlaybackState.CustomAction (strictly excluding dislike / negative actions)
-        findLikeCustomAction(state)?.let { custom ->
-            val key = "${custom.action} ${custom.name}".lowercase(Locale.ROOT)
-            val liked = ratingLiked
-                ?: readLikedFromExtras(custom.extras)
-                ?: inferLikedFromKey(key)
-            return LikeMechanism.Custom(custom, liked)
-        }
+        val notifAction = findLikeNotificationAction(controller)
+        val customAction = findLikeCustomAction(state)
 
-        // 2. Standard MediaSession Rating API (HEART or THUMB_UP_DOWN)
         val actionsMask = state?.actions ?: 0L
         val ratingType = runCatching { controller.ratingType }.getOrDefault(Rating.RATING_NONE)
-        if ((actionsMask and PlaybackState.ACTION_SET_RATING) != 0L &&
+        val validRatingType = if ((actionsMask and PlaybackState.ACTION_SET_RATING) != 0L &&
             (ratingType == Rating.RATING_HEART || ratingType == Rating.RATING_THUMB_UP_DOWN)
         ) {
-            return LikeMechanism.RatingToggle(ratingType, ratingLiked == true)
+            ratingType
+        } else {
+            null
         }
 
-        // 3. Fallback: Notification.Action PendingIntent on the active media notification
-        findLikeNotificationAction(controller)?.let { notifAction ->
-            val key = notifAction.title?.toString().orEmpty().lowercase(Locale.ROOT)
-            val liked = ratingLiked
-                ?: readLikedFromExtras(notifAction.extras)
-                ?: inferLikedFromKey(key)
-            return LikeMechanism.NotificationPending(notifAction, liked)
-        }
+        val notifKey = notifAction?.title?.toString().orEmpty().lowercase(Locale.ROOT)
+        val customKey = customAction?.let { "${it.action} ${it.name}".lowercase(Locale.ROOT) }.orEmpty()
 
-        return null
+        val liked = readLikedFromMetadata(meta)
+            ?: readLikedFromExtrasSafe(notifAction?.extras)
+            ?: readLikedFromExtrasSafe(customAction?.extras)
+            ?: inferLikedFromKey(notifKey.ifBlank { customKey })
+            ?: false
+
+        return LikeCandidates(
+            notificationAction = notifAction,
+            customAction = customAction,
+            ratingType = validRatingType,
+            isLiked = liked
+        )
     }
 
     private fun findLikeCustomAction(state: PlaybackState?): PlaybackState.CustomAction? {
@@ -307,9 +304,10 @@ class MediaHubService : NotificationListenerService() {
 
     private fun readLikedFromMetadata(meta: MediaMetadata?): Boolean? {
         if (meta == null) return null
-        val rating = meta.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
-            ?: meta.getRating(MediaMetadata.METADATA_KEY_RATING)
-            ?: return null
+        val rating = runCatching {
+            meta.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+                ?: meta.getRating(MediaMetadata.METADATA_KEY_RATING)
+        }.getOrNull() ?: return null
         if (!rating.isRated) return false
         return when (rating.ratingStyle) {
             Rating.RATING_HEART -> rating.hasHeart()
@@ -318,14 +316,20 @@ class MediaHubService : NotificationListenerService() {
         }
     }
 
-    private fun readLikedFromExtras(extras: Bundle?): Boolean? {
+    /**
+     * Safely checks boolean extras without letting foreign Parcelables (e.g. Media3 CommandButton
+     * extras) crash unparcelling with BadParcelableException.
+     */
+    private fun readLikedFromExtrasSafe(extras: Bundle?): Boolean? {
         if (extras == null) return null
-        for (k in LIKED_EXTRA_KEYS) {
-            if (extras.containsKey(k)) {
-                return extras.getBoolean(k, false)
+        return runCatching {
+            for (k in LIKED_EXTRA_KEYS) {
+                if (extras.containsKey(k)) {
+                    return@runCatching extras.getBoolean(k, false)
+                }
             }
-        }
-        return null
+            null
+        }.getOrNull()
     }
 
     private fun isLikeActionKey(key: String): Boolean {
@@ -334,34 +338,44 @@ class MediaHubService : NotificationListenerService() {
         return LIKE_KEYWORDS.any { key.contains(it) }
     }
 
-    private fun inferLikedFromKey(key: String): Boolean {
-        return LIKED_STATE_KEYWORDS.any { key.contains(it) }
+    private fun inferLikedFromKey(key: String): Boolean? {
+        if (key.isBlank()) return null
+        if (UNLIKED_STATE_KEYWORDS.any { key.contains(it) }) return false
+        if (LIKED_STATE_KEYWORDS.any { key.contains(it) }) return true
+        return null
     }
 
     private fun performLike(controller: MediaController): Boolean {
-        val mech = resolveLikeMechanism(controller) ?: return false
-        return when (mech) {
-            is LikeMechanism.Custom -> {
-                val args = mech.action.extras?.let { Bundle(it) } ?: Bundle.EMPTY
-                runCatching {
-                    controller.transportControls.sendCustomAction(mech.action.action, args)
-                }.isSuccess
-            }
-            is LikeMechanism.RatingToggle -> {
-                val nextRating = when (mech.ratingType) {
-                    Rating.RATING_THUMB_UP_DOWN -> Rating.newThumbRating(!mech.liked)
-                    else -> Rating.newHeartRating(!mech.liked)
-                }
-                runCatching {
-                    controller.transportControls.setRating(nextRating)
-                }.isSuccess
-            }
-            is LikeMechanism.NotificationPending -> {
-                runCatching {
-                    mech.action.actionIntent?.send()
-                }.isSuccess
-            }
+        val candidates = resolveLikeCandidates(controller)
+        if (!candidates.available) return false
+
+        // 1. Prefer the active media notification's PendingIntent (works for Media3 apps like Lane
+        //    whose MediaSessionLegacyStub rejects external sendCustomAction calls).
+        candidates.notificationAction?.actionIntent?.let { pi ->
+            val sent = runCatching { pi.send() }.isSuccess
+            if (sent) return true
         }
+
+        // 2. Fallback: PlaybackState.CustomAction (pass raw extras without re-parcelling foreign Parcelables).
+        candidates.customAction?.let { custom ->
+            val sent = runCatching {
+                controller.transportControls.sendCustomAction(custom, custom.extras)
+            }.isSuccess
+            if (sent) return true
+        }
+
+        // 3. Fallback: standard MediaSession Rating API.
+        candidates.ratingType?.let { type ->
+            val nextRating = when (type) {
+                Rating.RATING_THUMB_UP_DOWN -> Rating.newThumbRating(!candidates.isLiked)
+                else -> Rating.newHeartRating(!candidates.isLiked)
+            }
+            return runCatching {
+                controller.transportControls.setRating(nextRating)
+            }.isSuccess
+        }
+
+        return false
     }
 
     private fun activeController(packageName: String? = null): MediaController? {
@@ -398,6 +412,17 @@ class MediaHubService : NotificationListenerService() {
             "сердц"
         )
 
+        private val UNLIKED_STATE_KEYWORDS = listOf(
+            "добав",
+            "add to",
+            "add_to",
+            "add_like",
+            "add_fav",
+            "поставить лайк",
+            "save to",
+            "сохранить"
+        )
+
         private val LIKED_STATE_KEYWORDS = listOf(
             "unlike",
             "unfav",
@@ -405,17 +430,14 @@ class MediaHubService : NotificationListenerService() {
             "unlove",
             "remove_like",
             "remove_fav",
-            "remove_from_fav",
-            "remove_from_liked",
-            "liked",
+            "remove_from",
+            "remove from",
             "favorited",
             "favourited",
             "in_favorites",
-            "убрать лайк",
-            "убрать из",
-            "удалить из",
-            "в любим",
-            "в избран"
+            "already_liked",
+            "убрать",
+            "удалить"
         )
 
         private val LIKED_EXTRA_KEYS = listOf(
