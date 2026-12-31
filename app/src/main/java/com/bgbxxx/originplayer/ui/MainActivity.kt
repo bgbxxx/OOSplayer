@@ -327,7 +327,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                             prefs.update { it.copy(blurRadiusDp = dp) }
                         },
                         onLandscapeToggle = { enabled -> prefs.update { it.copy(allowLandscape = enabled) } },
-                        onEdgeGlowToggle = { enabled -> prefs.update { it.copy(edgeGlowEnabled = enabled) } },
+                        // edgeGlowEnabled arg removed
                         onShowEdgeIndicatorToggle = { enabled ->
                             prefs.update { it.copy(showEdgeIndicator = enabled) }
                         },
