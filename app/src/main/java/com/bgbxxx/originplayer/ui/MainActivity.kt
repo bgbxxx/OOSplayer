@@ -237,7 +237,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "MD3E медиа-шторка с живым размытием для OriginOS GL",
+                        text = "MD3E медиа-шторка с живым размытием для Android 12+",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -621,7 +621,7 @@ private fun PermissionsSection(
                 onClick = onRequestAccessibility
             )
             PermissionRow(
-                title = "Фоновая работа (OriginOS)",
+                title = "Фоновая работа",
                 subtitle = "Исключение из энергосбережения",
                 granted = state.batteryUnrestricted,
                 accent = accent,
