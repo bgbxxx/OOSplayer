@@ -78,12 +78,8 @@ class WindowSizePreviewView(context: Context) : View(context) {
         val s = spec ?: return
         val scale = s.scaleFactor
 
-        // 1. Progressive blur feather footprint
-        val haloRadius = dp(24f)
-        canvas.drawRoundRect(s.blurZoneRect, haloRadius, haloRadius, blurHaloFillPaint)
-        canvas.drawRoundRect(s.blurZoneRect, haloRadius, haloRadius, blurHaloStrokePaint)
-
-        // 2. Exact scaled MD3E player card bounds
+        // Clean live-blur preview: show exact MD3E card bounds without outer cloud halo
+        // 1. Exact scaled MD3E player card bounds
         val cardRadius = dp(28f * scale)
         canvas.drawRoundRect(s.cardRect, cardRadius, cardRadius, cardFillPaint)
         canvas.drawRoundRect(s.cardRect, cardRadius, cardRadius, cardStrokePaint)

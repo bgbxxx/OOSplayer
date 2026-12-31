@@ -2,7 +2,6 @@ package com.bgbxxx.originplayer.overlay
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -31,7 +30,6 @@ import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.bgbxxx.originplayer.R
-import com.bgbxxx.originplayer.blur.ProgressiveBlurBackdropView
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
@@ -43,10 +41,10 @@ import kotlin.math.roundToInt
 
 class PlayerOverlayView(
     context: Context,
+    private val onBackdropProgress: (progress: Float, force: Boolean) -> Unit,
     private val onDismissRequested: () -> Unit
 ) : FrameLayout(context) {
 
-    private val backdropView = ProgressiveBlurBackdropView(context)
     private val edgeGlowView = View(context)
     private val cardContainer = LinearLayout(context)
 
@@ -109,14 +107,9 @@ class PlayerOverlayView(
     init {
         isClickable = true
         isFocusable = true
+        setBackgroundColor(Color.TRANSPARENT)
 
-        // 1. Progressive blur backdrop fills whole overlay
-        addView(
-            backdropView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        )
-
-        // 2. Optional subtle right-edge glow
+        // 1. Optional subtle right-edge glow
         addView(
             edgeGlowView,
             LayoutParams(dp(4f).roundToInt(), LayoutParams.MATCH_PARENT).apply {
@@ -124,7 +117,7 @@ class PlayerOverlayView(
             }
         )
 
-        // 3. MD3E player card
+        // 2. MD3E player card floating cleanly over SurfaceFlinger live blur
         buildCardHierarchy()
         addView(cardContainer)
     }
@@ -134,7 +127,8 @@ class PlayerOverlayView(
      */
     fun prepareForEnter() {
         enterPending = true
-        alpha = 0f
+        cardContainer.alpha = 0f
+        edgeGlowView.alpha = 0f
         cardContainer.translationX = dp(96f)
         cardContainer.scaleX = 0.96f
         cardContainer.scaleY = 0.96f
@@ -236,9 +230,11 @@ class PlayerOverlayView(
                 if (draggingCard) {
                     val tx = dx.coerceAtLeast(0f)
                     cardContainer.translationX = tx
-                    val fadeRange = max(width * 0.65f, dp(180f))
-                    alpha = (1f - (tx / fadeRange) * 0.65f).coerceIn(0.35f, 1f)
-                    syncBackdropToCard()
+                    val fadeRange = max(cardContainer.width.toFloat(), dp(180f))
+                    val dragFrac = (tx / fadeRange).coerceIn(0f, 1f)
+                    cardContainer.alpha = (1f - dragFrac * 0.65f).coerceIn(0.35f, 1f)
+                    edgeGlowView.alpha = (1f - dragFrac).coerceIn(0f, 1f)
+                    onBackdropProgress(1f - dragFrac, false)
                 }
                 return true
             }
@@ -424,10 +420,6 @@ class PlayerOverlayView(
         )
     }
 
-    fun setBlurredBackground(bitmap: Bitmap?) {
-        backdropView.setBlurredBackground(bitmap)
-    }
-
     fun bindState(
         settings: PlayerSettings,
         session: MediaSessionSnapshot?,
@@ -453,9 +445,9 @@ class PlayerOverlayView(
         settings: PlayerSettings
     ) {
         val scale = settings.scaleFactor
-        backdropView.setThemeVeilColor(palette.veilArgb, palette.veilAlpha)
 
-        cardBg.setColor(palette.surfaceIslandArgb)
+        // Translucent dark MD3E surface so live GPU blur gently shows through without muddy clouds
+        cardBg.setColor(ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 212))
         cardBg.cornerRadius = dp(28f * scale)
         cardBg.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(palette.accentArgb, 95))
 
@@ -497,7 +489,7 @@ class PlayerOverlayView(
             edgeGlowView.background = GradientDrawable(
                 GradientDrawable.Orientation.RIGHT_LEFT,
                 intArrayOf(
-                    ColorUtils.setAlphaComponent(palette.accentArgb, 165),
+                    ColorUtils.setAlphaComponent(palette.accentArgb, 150),
                     Color.TRANSPARENT
                 )
             )
@@ -639,13 +631,11 @@ class PlayerOverlayView(
         playPauseBtn.pressedCornerRadiusPx = dp(11f * scale)
 
         buttonGroup.updateMetrics(heightPx = btnH, gapPx = btnGap, iconPaddingPx = iconPad)
-
-        syncBackdropToCard()
     }
 
     /**
-     * Single Choreographer-synced spring (0 -> 1000) driving translation, scale, alpha and blur
-     * with hardware-composited card layer and zero per-frame allocations.
+     * Choreographer-synced spring (0 -> 1000) animating card on hardware layer
+     * while SurfaceFlinger smoothly ramps live cross-window blur behind the overlay.
      */
     private fun startSilkyEnterAnimation() {
         enterSpring?.cancel()
@@ -654,8 +644,8 @@ class PlayerOverlayView(
         cardContainer.translationX = startOffset
         cardContainer.scaleX = 0.96f
         cardContainer.scaleY = 0.96f
-        alpha = 0f
-        syncBackdropToCard()
+        cardContainer.alpha = 0f
+        edgeGlowView.alpha = 0f
 
         val holder = FloatValueHolder(0f)
         enterSpring = SpringAnimation(holder).apply {
@@ -665,21 +655,24 @@ class PlayerOverlayView(
             }
             addUpdateListener { _, value, _ ->
                 val p = (value / 1000f).coerceIn(0f, 1.15f)
+                val pClamped = p.coerceIn(0f, 1f)
                 val easedAlpha = (p / 0.38f).coerceIn(0f, 1f)
-                alpha = easedAlpha
+                cardContainer.alpha = easedAlpha
+                edgeGlowView.alpha = easedAlpha
                 cardContainer.translationX = startOffset * (1f - p)
-                val s = 0.96f + 0.04f * p.coerceIn(0f, 1f)
+                val s = 0.96f + 0.04f * pClamped
                 cardContainer.scaleX = s
                 cardContainer.scaleY = s
-                syncBackdropToCard()
+                onBackdropProgress(pClamped, false)
             }
             addEndListener { _, _, _, _ ->
                 cardContainer.setLayerType(LAYER_TYPE_NONE, null)
-                alpha = 1f
+                cardContainer.alpha = 1f
+                edgeGlowView.alpha = 1f
                 cardContainer.translationX = 0f
                 cardContainer.scaleX = 1f
                 cardContainer.scaleY = 1f
-                syncBackdropToCard()
+                onBackdropProgress(1f, true)
             }
             start()
         }
@@ -687,11 +680,12 @@ class PlayerOverlayView(
 
     private fun animateCardToRest() {
         restSpring?.cancel()
-        animate().alpha(1f).setDuration(120L).start()
+        cardContainer.animate().alpha(1f).setDuration(120L).start()
+        edgeGlowView.animate().alpha(1f).setDuration(120L).start()
+        onBackdropProgress(1f, true)
         restSpring = SpringAnimation(cardContainer, DynamicAnimation.TRANSLATION_X, 0f).apply {
             spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
             spring.stiffness = SpringForce.STIFFNESS_MEDIUM
-            addUpdateListener { _, _, _ -> syncBackdropToCard() }
             start()
         }
     }
@@ -704,40 +698,21 @@ class PlayerOverlayView(
         cardContainer.setLayerType(LAYER_TYPE_HARDWARE, null)
         val targetX = max(cardContainer.width.toFloat(), dp(180f))
         cardContainer.animate().cancel()
-        animate().cancel()
+        edgeGlowView.animate().cancel()
+        edgeGlowView.animate().alpha(0f).setDuration(130L).start()
         cardContainer.animate()
             .translationX(targetX)
-            .setDuration(140L)
-            .setUpdateListener { syncBackdropToCard() }
-            .start()
-        animate()
             .alpha(0f)
             .setDuration(140L)
+            .setUpdateListener { anim ->
+                onBackdropProgress(1f - anim.animatedFraction, false)
+            }
             .withEndAction {
                 cardContainer.setLayerType(LAYER_TYPE_NONE, null)
+                onBackdropProgress(0f, true)
                 onDismissRequested()
             }
             .start()
-    }
-
-    private fun syncBackdropToCard() {
-        val spec = currentSpec ?: return
-        val tx = cardContainer.translationX
-        val viewW = if (width > 0) width.toFloat() else spec.blurZoneRect.right
-        val viewH = if (height > 0) height.toFloat() else spec.blurZoneRect.bottom
-        val blurRight = if (spec.openRight) spec.cardRect.right + tx else viewW
-        val blurBottom = if (spec.openBottom) spec.cardRect.bottom else viewH
-        backdropView.updateContentZone(
-            left = spec.cardRect.left + tx,
-            top = spec.cardRect.top,
-            right = blurRight,
-            bottom = blurBottom,
-            openLeft = spec.openLeft,
-            openTop = spec.openTop,
-            openRight = spec.openRight,
-            openBottom = spec.openBottom,
-            isFullWidth = spec.isFullWidth
-        )
     }
 
     private fun formatDuration(ms: Long): String {

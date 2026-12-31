@@ -3,29 +3,20 @@ package com.bgbxxx.originplayer.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.graphics.Rect
-import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
-import com.bgbxxx.originplayer.blur.ScreenBlurCapture
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.overlay.OverlayWindowManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
+// Live hardware blur via FLAG_BLUR_BEHIND — no screenshots needed
 class EdgeAccessibilityService : AccessibilityService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var overlayManager: OverlayWindowManager? = null
     private val imeBoundsRect = Rect()
 
@@ -91,50 +82,7 @@ class EdgeAccessibilityService : AccessibilityService() {
         _isRunning.value = false
         _isKeyboardVisible.value = false
         if (instanceRef?.get() === this) instanceRef = null
-        scope.cancel()
         super.onDestroy()
-    }
-
-    fun captureBlurredScreen(onReady: (Bitmap?) -> Unit) {
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            mainExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    val buffer = screenshot.hardwareBuffer
-                    val colorSpace = screenshot.colorSpace
-                    val rawCopy = try {
-                        val hw = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
-                        val sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
-                        hw?.recycle()
-                        sw
-                    } catch (_: Throwable) {
-                        null
-                    } finally {
-                        buffer.close()
-                    }
-
-                    if (rawCopy == null) {
-                        onReady(null)
-                        return
-                    }
-
-                    scope.launch {
-                        val blurred = runCatching {
-                            ScreenBlurCapture.downscaleAndBlur(rawCopy)
-                        }.getOrNull()
-                        rawCopy.recycle()
-                        withContext(Dispatchers.Main) {
-                            onReady(blurred)
-                        }
-                    }
-                }
-
-                override fun onFailure(errorCode: Int) {
-                    onReady(null)
-                }
-            }
-        )
     }
 
     companion object {
@@ -151,14 +99,5 @@ class EdgeAccessibilityService : AccessibilityService() {
 
         private val _foregroundPackage = MutableStateFlow<String?>(null)
         val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
-
-        fun requestBlurredScreen(onReady: (Bitmap?) -> Unit) {
-            val svc = instanceRef?.get()
-            if (svc == null) {
-                onReady(null)
-                return
-            }
-            svc.captureBlurredScreen(onReady)
-        }
     }
 }

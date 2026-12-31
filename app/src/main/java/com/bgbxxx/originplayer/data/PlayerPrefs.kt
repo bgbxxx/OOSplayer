@@ -13,6 +13,7 @@ data class PlayerSettings(
     val customAccentArgb: Int = 0xFFF9B4C7.toInt(),
     val customSurfaceArgb: Int = 0xFF181316.toInt(),
     val veilAlpha: Int = 96,
+    val blurRadiusDp: Int = 22,
     val scaleFactor: Float = 1.0f,
     val allowLandscape: Boolean = false,
     val edgeGlowEnabled: Boolean = true,
@@ -48,6 +49,7 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_CUSTOM_ACCENT, next.customAccentArgb)
                 .putInt(KEY_CUSTOM_SURFACE, next.customSurfaceArgb)
                 .putInt(KEY_VEIL_ALPHA, next.veilAlpha)
+                .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
                 .putBoolean(KEY_EDGE_GLOW, next.edgeGlowEnabled)
@@ -68,6 +70,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_CUSTOM_ACCENT = "custom_accent"
         private const val KEY_CUSTOM_SURFACE = "custom_surface"
         private const val KEY_VEIL_ALPHA = "veil_alpha"
+        private const val KEY_BLUR_RADIUS_DP = "blur_radius_dp"
         private const val KEY_SCALE_FACTOR = "scale_factor"
         private const val KEY_ALLOW_LANDSCAPE = "allow_landscape"
         private const val KEY_EDGE_GLOW = "edge_glow"
@@ -103,6 +106,7 @@ class PlayerPrefs(context: Context) {
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
                 customSurfaceArgb = prefs.getInt(KEY_CUSTOM_SURFACE, 0xFF181316.toInt()),
                 veilAlpha = prefs.getInt(KEY_VEIL_ALPHA, 96).coerceIn(0, 220),
+                blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
                 scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),
                 edgeGlowEnabled = prefs.getBoolean(KEY_EDGE_GLOW, true),

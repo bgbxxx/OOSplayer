@@ -142,6 +142,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsState()
     val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsState()
     val triggerAttached by OverlayWindowManager.triggerAttached.collectAsState()
+    val crossWindowBlurEnabled by OverlayWindowManager.crossWindowBlurEnabled.collectAsState()
     val overlayError by OverlayWindowManager.lastError.collectAsState()
     val previewState by OverlayPreviewBus.state.collectAsState()
 
@@ -234,7 +235,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "MD3E медиа-шторка с прогрессивным размытием для OriginOS GL",
+                        text = "MD3E медиа-шторка с живым размытием для OriginOS GL",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -314,12 +315,16 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         a11yEnabledInSettings = permissions.accessibilityEnabledInSettings,
                         triggerAttached = triggerAttached,
                         keyboardVisible = keyboardVisible,
+                        crossWindowBlurEnabled = crossWindowBlurEnabled,
                         overlayError = overlayError,
                         gestureZonePreviewPinned = previewState.gestureZonePinned,
                         windowSizePreviewPinned = previewState.windowSizePinned,
                         onScaleChange = { v ->
                             prefs.update { it.copy(scaleFactor = v) }
                             OverlayPreviewBus.pulseWindowSize()
+                        },
+                        onBlurRadiusChange = { dp ->
+                            prefs.update { it.copy(blurRadiusDp = dp) }
                         },
                         onLandscapeToggle = { enabled -> prefs.update { it.copy(allowLandscape = enabled) } },
                         onEdgeGlowToggle = { enabled -> prefs.update { it.copy(edgeGlowEnabled = enabled) } },
@@ -609,7 +614,7 @@ private fun PermissionsSection(
             )
             PermissionRow(
                 title = "Спец. возможности (Blur & Edge)",
-                subtitle = "Снимок фона, зона свайпа и отслеживание клавиатуры",
+                subtitle = "Живой блюр, зона свайпа и отслеживание клавиатуры",
                 granted = state.accessibilityGranted,
                 accent = accent,
                 onClick = onRequestAccessibility
@@ -782,10 +787,12 @@ private fun LayoutSettingsCard(
     a11yEnabledInSettings: Boolean,
     triggerAttached: Boolean,
     keyboardVisible: Boolean,
+    crossWindowBlurEnabled: Boolean,
     overlayError: String?,
     gestureZonePreviewPinned: Boolean,
     windowSizePreviewPinned: Boolean,
     onScaleChange: (Float) -> Unit,
+    onBlurRadiusChange: (Int) -> Unit,
     onLandscapeToggle: (Boolean) -> Unit,
     onEdgeGlowToggle: (Boolean) -> Unit,
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
@@ -827,10 +834,12 @@ private fun LayoutSettingsCard(
                 )
             } else {
                 Text(
-                    text = "Полоска жеста: " +
+                    text = "Полоска: " +
                         (if (triggerAttached) "активна" else "скрыта") +
                         " • Клавиатура: " +
-                        (if (keyboardVisible) "открыта" else "скрыта"),
+                        (if (keyboardVisible) "открыта" else "скрыта") +
+                        " • Живой блюр: " +
+                        (if (crossWindowBlurEnabled) "вкл" else "откл. системой"),
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFB5F1CC)
                 )
@@ -873,7 +882,7 @@ private fun LayoutSettingsCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Предпросмотр размеров окна", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Показать реальные границы окна и зону размытия поверх экрана",
+                        "Показать реальные границы окна плеера поверх экрана",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -898,6 +907,23 @@ private fun LayoutSettingsCard(
                     value = settings.scaleFactor,
                     onValueChange = { onScaleChange((it * 20f).roundToInt() / 20f) },
                     valueRange = 0.75f..1.25f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            Column {
+                Text(
+                    text = if (settings.blurRadiusDp > 0) {
+                        "Сила живого размытия: ${settings.blurRadiusDp} dp"
+                    } else {
+                        "Сила живого размытия: выкл"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = settings.blurRadiusDp.toFloat(),
+                    onValueChange = { onBlurRadiusChange(it.roundToInt()) },
+                    valueRange = 0f..40f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
             }
@@ -1045,7 +1071,7 @@ private fun LayoutSettingsCard(
                 )
             ) {
                 Text(
-                    text = "Тест шторки с прогрессивным размытием",
+                    text = "Тест шторки с живым размытием",
                     fontWeight = FontWeight.Bold
                 )
             }

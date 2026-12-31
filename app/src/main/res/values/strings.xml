@@ -3,5 +3,5 @@
     <string name="app_name">OriginPlayer</string>
     <string name="media_service_label">OriginPlayer Media Hub</string>
     <string name="accessibility_service_label">OriginPlayer Blur &amp; Edge Trigger</string>
-    <string name="accessibility_service_description">Используется для захвата размытого фона оверлея и плавного отображения панели управления музыкой.</string>
+    <string name="accessibility_service_description">Используется для отображения зоны свайпа у края экрана и панели управления музыкой с живым системным размытием.</string>
 </resources>
