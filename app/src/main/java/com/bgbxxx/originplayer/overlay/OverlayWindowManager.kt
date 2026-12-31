@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class OverlayWindowManager(
@@ -38,10 +37,13 @@ class OverlayWindowManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val liveBlurLayers = ProgressiveLiveBlurLayers(service) { tag, err ->
+        recordError(tag, err)
+    }
+
     private var edgeTriggerView: EdgeTriggerView? = null
     private var sizePreviewView: WindowSizePreviewView? = null
     private var playerOverlayView: PlayerOverlayView? = null
-    private var playerOverlayLp: WindowManager.LayoutParams? = null
 
     private var lastOpenSeq = OverlayPreviewBus.state.value.openPlayerSeq
     private var lastSettings: PlayerSettings = prefs.read()
@@ -51,18 +53,13 @@ class OverlayWindowManager(
     private var lastKeyboardVisible: Boolean = EdgeAccessibilityService.isKeyboardVisible.value
     private var lastPreview: OverlayPreviewState = OverlayPreviewBus.state.value
 
-    private var lastBlurFraction: Float = 0f
-    private var lastAppliedBlurPx: Int = -1
-    private var lastAppliedDim: Float = -1f
-    private var lastBlurUpdateMs: Long = 0L
-
     private val refreshPreviewRunnable = Runnable { applyAllOverlays() }
 
     private val blurEnabledListener = java.util.function.Consumer<Boolean> { enabled ->
         _crossWindowBlurEnabled.value = enabled
         mainHandler.post {
-            if (playerOverlayView != null) {
-                updateLiveBlurBackdrop(lastBlurFraction, force = true)
+            if (playerOverlayView != null && !enabled) {
+                liveBlurLayers.dismiss()
             }
         }
     }
@@ -109,7 +106,12 @@ class OverlayWindowManager(
     }
 
     fun onConfigurationChanged() {
-        mainHandler.post { applyAllOverlays() }
+        mainHandler.post {
+            if (playerOverlayView != null) {
+                removePlayerOverlay()
+            }
+            applyAllOverlays()
+        }
     }
 
     fun stop() {
@@ -135,6 +137,23 @@ class OverlayWindowManager(
         val radiusDp = lastSettings.blurRadiusDp.coerceIn(0, 40)
         if (radiusDp <= 0) return 0
         return dp(radiusDp.toFloat()).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
+    }
+
+    private fun computeScreenMetrics(): Triple<Int, Int, Int> {
+        val metricsResult = runCatching { windowManager.currentWindowMetrics }.getOrNull()
+        return if (metricsResult != null) {
+            Triple(
+                metricsResult.bounds.width(),
+                metricsResult.bounds.height(),
+                metricsResult.windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom
+            )
+        } else {
+            Triple(
+                service.resources.displayMetrics.widthPixels,
+                service.resources.displayMetrics.heightPixels,
+                0
+            )
+        }
     }
 
     private fun applyAllOverlays() {
@@ -170,11 +189,13 @@ class OverlayWindowManager(
             removeSizePreview()
         }
 
-        // 3. Live update interactive player overlay & live blur radius if open
-        if (playerOverlayView != null) {
-            playerOverlayView?.bindState(lastSettings, session, lastLandscape)
-            updateLiveBlurBackdrop(lastBlurFraction, force = true)
-        }
+        // 3. Live update interactive player overlay metadata/state if open (without touching blur windows)
+        playerOverlayView?.bindState(
+            settings = lastSettings,
+            session = session,
+            isLandscape = lastLandscape,
+            liveBlurActive = _crossWindowBlurEnabled.value && computeTargetBlurPx() > 0
+        )
         _triggerAttached.value = edgeTriggerView != null
         _sizePreviewAttached.value = sizePreviewView != null
 
@@ -251,20 +272,7 @@ class OverlayWindowManager(
     }
 
     private fun ensureSizePreviewAttached(palette: com.bgbxxx.originplayer.theme.PlayerPalette) {
-        val screenW: Int
-        val screenH: Int
-        val bottomInset: Int
-        val metricsResult = runCatching { windowManager.currentWindowMetrics }.getOrNull()
-        if (metricsResult != null) {
-            screenW = metricsResult.bounds.width()
-            screenH = metricsResult.bounds.height()
-            bottomInset = metricsResult.windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom
-        } else {
-            screenW = service.resources.displayMetrics.widthPixels
-            screenH = service.resources.displayMetrics.heightPixels
-            bottomInset = 0
-        }
-
+        val (screenW, screenH, bottomInset) = computeScreenMetrics()
         val spec = PlayerOverlayGeometry.compute(
             screenWidthPx = screenW,
             screenHeightPx = screenH,
@@ -315,122 +323,81 @@ class OverlayWindowManager(
         if (lastLandscape && !lastSettings.allowLandscape) return
         if (!bypassKeyboardGuard && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
-        // Remove trigger & preview cleanly before attaching live-blur overlay
+        // Remove trigger & preview cleanly before attaching progressive blur + card
         removeSizePreview()
         removeEdgeTrigger()
 
         val liveBlurSupported = queryCrossWindowBlurEnabled()
         _crossWindowBlurEnabled.value = liveBlurSupported
         val targetBlurPx = computeTargetBlurPx()
+        val liveBlurActive = liveBlurSupported && targetBlurPx > 0
 
+        val (screenW, screenH, bottomInset) = computeScreenMetrics()
+        val spec = PlayerOverlayGeometry.compute(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            density = service.resources.displayMetrics.density,
+            bottomInsetPx = bottomInset,
+            scaleFactor = lastSettings.scaleFactor,
+            isLandscape = lastLandscape
+        )
+
+        // 1. Attach 4 concentric progressive live blur rings BELOW the player overlay.
+        //    Their fade-in runs natively on SurfaceFlinger (zero updateViewLayout IPC).
+        if (liveBlurActive) {
+            liveBlurLayers.show(spec, screenW, screenH, targetBlurPx)
+        }
+
+        // 2. Attach completely transparent PlayerOverlayView ABOVE the blur rings (un-dimmed, no fullscreen blur).
         val overlay = PlayerOverlayView(
             context = service,
-            onBackdropProgress = { progress, force ->
-                updateLiveBlurBackdrop(progress, force)
+            onDismissStarted = {
+                // Start native 135ms fade-out of blur rings in sync with card slide-out
+                liveBlurLayers.dismiss()
             },
-            onDismissRequested = {
+            onDismissFinished = {
                 removePlayerOverlay()
                 applyAllOverlays()
             }
         )
-        overlay.bindState(lastSettings, activeSession(), lastLandscape)
+        overlay.bindState(
+            settings = lastSettings,
+            session = activeSession(),
+            isLandscape = lastLandscape,
+            liveBlurActive = liveBlurActive
+        )
         overlay.prepareForEnter()
-
-        var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_DIM_BEHIND
-        if (targetBlurPx > 0) {
-            flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-        }
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            flags,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            blurBehindRadius = 0
-            dimAmount = 0f
         }
-
-        lastBlurFraction = 0f
-        lastAppliedBlurPx = 0
-        lastAppliedDim = 0f
-        lastBlurUpdateMs = 0L
 
         runCatching {
             windowManager.addView(overlay, lp)
             playerOverlayView = overlay
-            playerOverlayLp = lp
             clearError()
         }.onFailure { err ->
             recordError("addPlayerOverlay", err)
+            liveBlurLayers.dismiss()
             playerOverlayView = null
-            playerOverlayLp = null
             applyAllOverlays()
         }
     }
 
-    /**
-     * Drives SurfaceFlinger's live cross-window blur behind the overlay.
-     * SurfaceFlinger blurs strictly the windows underneath — the panel itself never enters the blur pass.
-     */
-    private fun updateLiveBlurBackdrop(progress: Float, force: Boolean) {
-        val view = playerOverlayView ?: return
-        val lp = playerOverlayLp ?: return
-
-        val p = progress.coerceIn(0f, 1f)
-        lastBlurFraction = p
-
-        val targetBlurPx = computeTargetBlurPx()
-        val desiredBlur = (targetBlurPx * p).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
-        val blurActive = _crossWindowBlurEnabled.value && targetBlurPx > 0
-        val maxDim = if (blurActive) LIVE_BLUR_MAX_DIM else FALLBACK_SCRIM_MAX_DIM
-        val desiredDim = (maxDim * p).coerceIn(0f, 0.45f)
-
-        val now = SystemClock.uptimeMillis()
-        val isEndpoint = p <= 0.001f || p >= 0.999f
-        val blurDelta = abs(desiredBlur - lastAppliedBlurPx)
-        val dimDelta = abs(desiredDim - lastAppliedDim)
-
-        if (!force && !isEndpoint) {
-            if (blurDelta < 4 && dimDelta < 0.025f) return
-            if (now - lastBlurUpdateMs < 24L) return
-        }
-
-        if (desiredBlur == lastAppliedBlurPx && dimDelta < 0.004f && !force) return
-
-        if (targetBlurPx > 0) {
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-        } else {
-            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-        }
-        lp.blurBehindRadius = desiredBlur
-        lp.dimAmount = desiredDim
-
-        lastAppliedBlurPx = desiredBlur
-        lastAppliedDim = desiredDim
-        lastBlurUpdateMs = now
-
-        runCatching {
-            windowManager.updateViewLayout(view, lp)
-        }.onFailure { err ->
-            recordError("updateLiveBlur", err)
-        }
-    }
-
     private fun removePlayerOverlay() {
+        liveBlurLayers.dismiss()
         val view = playerOverlayView ?: return
         playerOverlayView = null
-        playerOverlayLp = null
-        lastBlurFraction = 0f
-        lastAppliedBlurPx = -1
-        lastAppliedDim = -1f
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
@@ -457,9 +424,7 @@ class OverlayWindowManager(
     }
 
     companion object {
-        private const val MAX_BLUR_RADIUS_PX = 150
-        private const val LIVE_BLUR_MAX_DIM = 0.12f
-        private const val FALLBACK_SCRIM_MAX_DIM = 0.34f
+        private const val MAX_BLUR_RADIUS_PX = 140
 
         private val _triggerAttached = MutableStateFlow(false)
         val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()

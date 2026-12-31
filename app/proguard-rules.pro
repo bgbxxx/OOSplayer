@@ -14,3 +14,4 @@
 -keep enum com.bgbxxx.originplayer.theme.ColorSourceMode { *; }
 -keep class com.bgbxxx.originplayer.overlay.ExpressiveButtonGroup { *; }
 -keep class com.bgbxxx.originplayer.overlay.WavySeekBarView { *; }
+-keep class com.bgbxxx.originplayer.overlay.ProgressiveLiveBlurLayers { *; }

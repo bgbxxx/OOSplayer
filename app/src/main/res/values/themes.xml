@@ -5,4 +5,19 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <style name="OriginBlurWindowAnim">
+        <item name="android:windowEnterAnimation">@anim/blur_fade_in</item>
+        <item name="android:windowExitAnimation">@anim/blur_fade_out</item>
+    </style>
+
+    <style name="Theme.OriginBlurLayer" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@style/OriginBlurWindowAnim</item>
+    </style>
 </resources>

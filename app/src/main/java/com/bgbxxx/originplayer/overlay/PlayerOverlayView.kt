@@ -41,8 +41,8 @@ import kotlin.math.roundToInt
 
 class PlayerOverlayView(
     context: Context,
-    private val onBackdropProgress: (progress: Float, force: Boolean) -> Unit,
-    private val onDismissRequested: () -> Unit
+    private val onDismissStarted: () -> Unit,
+    private val onDismissFinished: () -> Unit
 ) : FrameLayout(context) {
 
     private val edgeGlowView = View(context)
@@ -80,6 +80,7 @@ class PlayerOverlayView(
     private var currentSettings: PlayerSettings = PlayerSettings()
     private var currentSession: MediaSessionSnapshot? = null
     private var currentIsLandscape: Boolean = false
+    private var liveBlurActive: Boolean = true
     private var currentSpec: OverlayLayoutSpec? = null
     private var isDismissing: Boolean = false
     private var enterPending: Boolean = false
@@ -232,9 +233,9 @@ class PlayerOverlayView(
                     cardContainer.translationX = tx
                     val fadeRange = max(cardContainer.width.toFloat(), dp(180f))
                     val dragFrac = (tx / fadeRange).coerceIn(0f, 1f)
+                    // Zero updateViewLayout IPC during drag — stays locked to 120Hz
                     cardContainer.alpha = (1f - dragFrac * 0.65f).coerceIn(0.35f, 1f)
                     edgeGlowView.alpha = (1f - dragFrac).coerceIn(0f, 1f)
-                    onBackdropProgress(1f - dragFrac, false)
                 }
                 return true
             }
@@ -446,8 +447,9 @@ class PlayerOverlayView(
     ) {
         val scale = settings.scaleFactor
 
-        // Translucent dark MD3E surface so live GPU blur gently shows through without muddy clouds
-        cardBg.setColor(ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 212))
+        // Clean translucent MD3E surface when live blur is active, slightly denser if blur is off
+        val surfaceAlpha = if (liveBlurActive) 206 else 234
+        cardBg.setColor(ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, surfaceAlpha))
         cardBg.cornerRadius = dp(28f * scale)
         cardBg.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(palette.accentArgb, 95))
 
@@ -663,7 +665,6 @@ class PlayerOverlayView(
                 val s = 0.96f + 0.04f * pClamped
                 cardContainer.scaleX = s
                 cardContainer.scaleY = s
-                onBackdropProgress(pClamped, false)
             }
             addEndListener { _, _, _, _ ->
                 cardContainer.setLayerType(LAYER_TYPE_NONE, null)
@@ -672,7 +673,6 @@ class PlayerOverlayView(
                 cardContainer.translationX = 0f
                 cardContainer.scaleX = 1f
                 cardContainer.scaleY = 1f
-                onBackdropProgress(1f, true)
             }
             start()
         }
@@ -682,7 +682,6 @@ class PlayerOverlayView(
         restSpring?.cancel()
         cardContainer.animate().alpha(1f).setDuration(120L).start()
         edgeGlowView.animate().alpha(1f).setDuration(120L).start()
-        onBackdropProgress(1f, true)
         restSpring = SpringAnimation(cardContainer, DynamicAnimation.TRANSLATION_X, 0f).apply {
             spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
             spring.stiffness = SpringForce.STIFFNESS_MEDIUM
@@ -695,6 +694,7 @@ class PlayerOverlayView(
         isDismissing = true
         enterSpring?.cancel()
         restSpring?.cancel()
+        onDismissStarted()
         cardContainer.setLayerType(LAYER_TYPE_HARDWARE, null)
         val targetX = max(cardContainer.width.toFloat(), dp(180f))
         cardContainer.animate().cancel()
@@ -704,13 +704,9 @@ class PlayerOverlayView(
             .translationX(targetX)
             .alpha(0f)
             .setDuration(140L)
-            .setUpdateListener { anim ->
-                onBackdropProgress(1f - anim.animatedFraction, false)
-            }
             .withEndAction {
                 cardContainer.setLayerType(LAYER_TYPE_NONE, null)
-                onBackdropProgress(0f, true)
-                onDismissRequested()
+                onDismissFinished()
             }
             .start()
     }
