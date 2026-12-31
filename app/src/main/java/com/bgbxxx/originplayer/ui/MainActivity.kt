@@ -327,7 +327,6 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                             prefs.update { it.copy(blurRadiusDp = dp) }
                         },
                         onLandscapeToggle = { enabled -> prefs.update { it.copy(allowLandscape = enabled) } },
-                        // edgeGlowEnabled arg removed
                         onShowEdgeIndicatorToggle = { enabled ->
                             prefs.update { it.copy(showEdgeIndicator = enabled) }
                         },
@@ -794,10 +793,8 @@ private fun LayoutSettingsCard(
     onScaleChange: (Float) -> Unit,
     onBlurRadiusChange: (Int) -> Unit,
     onLandscapeToggle: (Boolean) -> Unit,
-    onEdgeGlowToggle: (Boolean) -> Unit,
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
     onHideOnKeyboardToggle: (Boolean) -> Unit,
-    onEdgeGlowToggle: (Boolean) -> Unit = {},
     onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
     onTriggerOffsetChange: (Int) -> Unit,
