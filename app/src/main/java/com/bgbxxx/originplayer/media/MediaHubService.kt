@@ -1,18 +1,25 @@
 package com.bgbxxx.originplayer.media
 
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadata
+import android.media.Rating
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
+import java.util.Locale
 
 data class MediaSessionSnapshot(
     val packageName: String,
@@ -25,7 +32,8 @@ data class MediaSessionSnapshot(
     val durationMs: Long,
     val lastPositionUpdateMs: Long,
     val playbackSpeed: Float,
-    val hasLikeAction: Boolean
+    val hasLikeAction: Boolean,
+    val isLiked: Boolean
 ) {
     fun currentEstimatedPositionMs(): Long {
         if (!isPlaying) {
@@ -38,6 +46,12 @@ data class MediaSessionSnapshot(
 }
 
 class MediaHubService : NotificationListenerService() {
+
+    private sealed interface LikeMechanism {
+        data class Custom(val action: PlaybackState.CustomAction, val liked: Boolean) : LikeMechanism
+        data class RatingToggle(val ratingType: Int, val liked: Boolean) : LikeMechanism
+        data class NotificationPending(val action: Notification.Action, val liked: Boolean) : LikeMechanism
+    }
 
     private var mediaSessionManager: MediaSessionManager? = null
     private val trackedControllers = LinkedHashMap<String, MediaController>()
@@ -61,6 +75,20 @@ class MediaHubService : NotificationListenerService() {
             manager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component)
             val current = manager?.getActiveSessions(component).orEmpty()
             syncControllers(current)
+        }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val pkg = sbn?.packageName ?: return
+        if (pkg in trackedControllers) {
+            publishSnapshots()
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val pkg = sbn?.packageName ?: return
+        if (pkg in trackedControllers) {
+            publishSnapshots()
         }
     }
 
@@ -146,6 +174,14 @@ class MediaHubService : NotificationListenerService() {
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: label
 
+            val likeMech = resolveLikeMechanism(controller)
+            val liked = when (likeMech) {
+                is LikeMechanism.Custom -> likeMech.liked
+                is LikeMechanism.RatingToggle -> likeMech.liked
+                is LikeMechanism.NotificationPending -> likeMech.liked
+                null -> false
+            }
+
             MediaSessionSnapshot(
                 packageName = pkg,
                 appLabel = label,
@@ -157,7 +193,8 @@ class MediaHubService : NotificationListenerService() {
                 durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
                 lastPositionUpdateMs = state?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime(),
                 playbackSpeed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
-                hasLikeAction = findLikeCustomAction(state) != null
+                hasLikeAction = likeMech != null,
+                isLiked = liked
             )
         }
 
@@ -179,16 +216,151 @@ class MediaHubService : NotificationListenerService() {
         return resolved
     }
 
+    private fun resolveLikeMechanism(controller: MediaController): LikeMechanism? {
+        val state = controller.playbackState
+        val meta = controller.metadata
+        val ratingLiked = readLikedFromMetadata(meta)
+
+        // 1. PlaybackState.CustomAction (strictly excluding dislike / negative actions)
+        findLikeCustomAction(state)?.let { custom ->
+            val key = "${custom.action} ${custom.name}".lowercase(Locale.ROOT)
+            val liked = ratingLiked
+                ?: readLikedFromExtras(custom.extras)
+                ?: inferLikedFromKey(key)
+            return LikeMechanism.Custom(custom, liked)
+        }
+
+        // 2. Standard MediaSession Rating API (HEART or THUMB_UP_DOWN)
+        val actionsMask = state?.actions ?: 0L
+        val ratingType = runCatching { controller.ratingType }.getOrDefault(Rating.RATING_NONE)
+        if ((actionsMask and PlaybackState.ACTION_SET_RATING) != 0L &&
+            (ratingType == Rating.RATING_HEART || ratingType == Rating.RATING_THUMB_UP_DOWN)
+        ) {
+            return LikeMechanism.RatingToggle(ratingType, ratingLiked == true)
+        }
+
+        // 3. Fallback: Notification.Action PendingIntent on the active media notification
+        findLikeNotificationAction(controller)?.let { notifAction ->
+            val key = notifAction.title?.toString().orEmpty().lowercase(Locale.ROOT)
+            val liked = ratingLiked
+                ?: readLikedFromExtras(notifAction.extras)
+                ?: inferLikedFromKey(key)
+            return LikeMechanism.NotificationPending(notifAction, liked)
+        }
+
+        return null
+    }
+
     private fun findLikeCustomAction(state: PlaybackState?): PlaybackState.CustomAction? {
         val actions = state?.customActions ?: return null
         return actions.firstOrNull { act ->
-            val key = "${act.action} ${act.name}".lowercase()
-            key.contains("like") ||
-                key.contains("fav") ||
-                key.contains("heart") ||
-                key.contains("love") ||
-                key.contains("нрав") ||
-                key.contains("лайк")
+            val key = "${act.action} ${act.name}".lowercase(Locale.ROOT)
+            isLikeActionKey(key)
+        }
+    }
+
+    private fun findLikeNotificationAction(controller: MediaController): Notification.Action? {
+        val notifications = runCatching { activeNotifications }.getOrNull() ?: return null
+        val targetToken = controller.sessionToken
+        val targetPkg = controller.packageName
+
+        var fallbackMatch: Notification? = null
+        var exactMatch: Notification? = null
+
+        for (sbn in notifications) {
+            val n = sbn.notification ?: continue
+            val token = extractMediaSessionToken(n)
+            if (token != null && token == targetToken) {
+                exactMatch = n
+                break
+            }
+            if (sbn.packageName == targetPkg && (token != null || isMediaStyleNotification(n))) {
+                fallbackMatch = n
+            }
+        }
+
+        val notif = exactMatch ?: fallbackMatch ?: return null
+        val actions = notif.actions ?: return null
+        return actions.firstOrNull { act ->
+            if (act.actionIntent == null) return@firstOrNull false
+            val title = act.title?.toString().orEmpty().lowercase(Locale.ROOT)
+            isLikeActionKey(title)
+        }
+    }
+
+    private fun extractMediaSessionToken(notification: Notification): MediaSession.Token? {
+        val extras = notification.extras ?: return null
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)
+            }
+        }.getOrNull()
+    }
+
+    private fun isMediaStyleNotification(notification: Notification): Boolean {
+        val template = notification.extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        return template.contains("MediaStyle", ignoreCase = true)
+    }
+
+    private fun readLikedFromMetadata(meta: MediaMetadata?): Boolean? {
+        if (meta == null) return null
+        val rating = meta.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+            ?: meta.getRating(MediaMetadata.METADATA_KEY_RATING)
+            ?: return null
+        if (!rating.isRated) return false
+        return when (rating.ratingStyle) {
+            Rating.RATING_HEART -> rating.hasHeart()
+            Rating.RATING_THUMB_UP_DOWN -> rating.isThumbUp()
+            else -> null
+        }
+    }
+
+    private fun readLikedFromExtras(extras: Bundle?): Boolean? {
+        if (extras == null) return null
+        for (k in LIKED_EXTRA_KEYS) {
+            if (extras.containsKey(k)) {
+                return extras.getBoolean(k, false)
+            }
+        }
+        return null
+    }
+
+    private fun isLikeActionKey(key: String): Boolean {
+        if (key.isBlank()) return false
+        if (DISLIKE_KEYWORDS.any { key.contains(it) }) return false
+        return LIKE_KEYWORDS.any { key.contains(it) }
+    }
+
+    private fun inferLikedFromKey(key: String): Boolean {
+        return LIKED_STATE_KEYWORDS.any { key.contains(it) }
+    }
+
+    private fun performLike(controller: MediaController): Boolean {
+        val mech = resolveLikeMechanism(controller) ?: return false
+        return when (mech) {
+            is LikeMechanism.Custom -> {
+                val args = mech.action.extras?.let { Bundle(it) } ?: Bundle.EMPTY
+                runCatching {
+                    controller.transportControls.sendCustomAction(mech.action.action, args)
+                }.isSuccess
+            }
+            is LikeMechanism.RatingToggle -> {
+                val nextRating = when (mech.ratingType) {
+                    Rating.RATING_THUMB_UP_DOWN -> Rating.newThumbRating(!mech.liked)
+                    else -> Rating.newHeartRating(!mech.liked)
+                }
+                runCatching {
+                    controller.transportControls.setRating(nextRating)
+                }.isSuccess
+            }
+            is LikeMechanism.NotificationPending -> {
+                runCatching {
+                    mech.action.actionIntent?.send()
+                }.isSuccess
+            }
         }
     }
 
@@ -198,6 +370,63 @@ class MediaHubService : NotificationListenerService() {
     }
 
     companion object {
+        private val DISLIKE_KEYWORDS = listOf(
+            "dislike",
+            "дизлайк",
+            "не нрав",
+            "thumb_down",
+            "thumbs_down",
+            "thumbdown",
+            "downvote",
+            "ban",
+            "block"
+        )
+
+        private val LIKE_KEYWORDS = listOf(
+            "like",
+            "fav",
+            "heart",
+            "love",
+            "thumb_up",
+            "thumbs_up",
+            "thumbup",
+            "star",
+            "нрав",
+            "лайк",
+            "избр",
+            "любим",
+            "сердц"
+        )
+
+        private val LIKED_STATE_KEYWORDS = listOf(
+            "unlike",
+            "unfav",
+            "unheart",
+            "unlove",
+            "remove_like",
+            "remove_fav",
+            "remove_from_fav",
+            "remove_from_liked",
+            "liked",
+            "favorited",
+            "favourited",
+            "in_favorites",
+            "убрать лайк",
+            "убрать из",
+            "удалить из",
+            "в любим",
+            "в избран"
+        )
+
+        private val LIKED_EXTRA_KEYS = listOf(
+            "liked",
+            "is_liked",
+            "isLiked",
+            "favorite",
+            "is_favorite",
+            "isFavorite"
+        )
+
         private var instanceRef: WeakReference<MediaHubService>? = null
 
         private val _sessions = MutableStateFlow<List<MediaSessionSnapshot>>(emptyList())
@@ -236,9 +465,7 @@ class MediaHubService : NotificationListenerService() {
         fun triggerLike(packageName: String? = null): Boolean {
             val svc = instanceRef?.get() ?: return false
             val controller = svc.activeController(packageName) ?: return false
-            val action = svc.findLikeCustomAction(controller.playbackState) ?: return false
-            controller.transportControls.sendCustomAction(action, action.extras)
-            return true
+            return svc.performLike(controller)
         }
     }
 }

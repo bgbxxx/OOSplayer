@@ -459,8 +459,15 @@ class PlayerOverlayView(
         nextBtn.setFillColor(palette.surfacePillArgb)
         nextBtn.setIconTint(palette.onSurfaceArgb)
 
-        likeBtn.setFillColor(palette.surfacePillArgb)
-        likeBtn.setIconTint(palette.accentArgb)
+        val isLiked = session?.isLiked == true
+        likeBtn.setFillColor(
+            if (isLiked) ColorUtils.blendARGB(palette.surfacePillArgb, palette.accentArgb, 0.24f)
+            else palette.surfacePillArgb
+        )
+        likeBtn.setVectorIcon(
+            if (isLiked) R.drawable.ic_md3_favorite else R.drawable.ic_md3_favorite_border,
+            if (isLiked) palette.accentArgb else palette.onSurfaceArgb
+        )
 
         playPauseBtn.setFillColor(palette.accentArgb)
         val isPlaying = session?.isPlaying == true
