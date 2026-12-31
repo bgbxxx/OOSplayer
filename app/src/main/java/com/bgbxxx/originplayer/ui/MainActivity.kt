@@ -21,9 +21,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,14 +36,13 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -54,7 +53,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,27 +63,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bgbxxx.originplayer.BuildConfig
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.EdgeSide
 import com.bgbxxx.originplayer.data.PlayerPrefs
-import com.bgbxxx.originplayer.overlay.OverlayWindowManager
-import com.bgbxxx.originplayer.updater.AppUpdater
-import com.bgbxxx.originplayer.updater.ReleaseInfo
-import kotlinx.coroutines.launch
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
 import com.bgbxxx.originplayer.overlay.OverlayPreviewBus
+import com.bgbxxx.originplayer.overlay.OverlayWindowManager
 import com.bgbxxx.originplayer.overlay.PlayerOverlayGeometry
 import com.bgbxxx.originplayer.service.EdgeAccessibilityService
 import com.bgbxxx.originplayer.theme.ColorSourceMode
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
+import com.bgbxxx.originplayer.updater.AppUpdater
+import com.bgbxxx.originplayer.updater.ReleaseInfo
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -155,14 +157,14 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
         if (updateUiState is UpdateUiState.Checking) return
         updateUiState = UpdateUiState.Checking
         coroutineScope.launch {
-            val result = AppUpdater.checkLatestRelease()
+            val result = AppUpdater.checkLatestRelease(context)
             updateUiState = result.fold(
                 onSuccess = { release ->
                     if (release.isUpdateAvailable) UpdateUiState.Available(release)
                     else UpdateUiState.UpToDate(release)
                 },
                 onFailure = { err ->
-                    UpdateUiState.Error(err.message ?: "Не удалось проверить обновления")
+                    UpdateUiState.Error(err.message ?: context.getString(R.string.updates_err_check))
                 }
             )
         }
@@ -170,7 +172,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
 
     fun openReleaseDownload(release: ReleaseInfo) {
         AppUpdater.openReleaseDownload(context, release).onFailure { err ->
-            updateUiState = UpdateUiState.Error(err.message ?: "Не удалось открыть ссылку на APK")
+            updateUiState = UpdateUiState.Error(err.message ?: context.getString(R.string.updates_err_open))
         }
     }
 
@@ -231,13 +233,13 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                 item {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "OriginPlayer",
+                        text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "MD3E медиа-шторка с живым размытием для Android 12+",
+                        text = stringResource(R.string.app_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -321,12 +323,22 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         overlayError = overlayError,
                         gestureZonePreviewPinned = previewState.gestureZonePinned,
                         windowSizePreviewPinned = previewState.windowSizePinned,
+                        onResumeOverlayClick = {
+                            prefs.update { it.copy(overlayPaused = false) }
+                        },
+                        onEdgeSideChange = { side ->
+                            prefs.update { it.copy(edgeSide = side) }
+                            OverlayPreviewBus.pulseGestureZone()
+                        },
                         onScaleChange = { v ->
                             prefs.update { it.copy(scaleFactor = v) }
                             OverlayPreviewBus.pulseWindowSize()
                         },
                         onBlurRadiusChange = { dp ->
                             prefs.update { it.copy(blurRadiusDp = dp) }
+                        },
+                        onAutoHideChange = { sec ->
+                            prefs.update { it.copy(autoHideSeconds = sec) }
                         },
                         onLandscapeToggle = { enabled -> prefs.update { it.copy(allowLandscape = enabled) } },
                         onShowEdgeIndicatorToggle = { enabled ->
@@ -388,6 +400,7 @@ private fun AppUpdateCard(
     onCheckClick: () -> Unit,
     onDownloadClick: (ReleaseInfo) -> Unit
 ) {
+    val context = LocalContext.current
     val currentLabel = "v${BuildConfig.VERSION_NAME}"
 
     Surface(
@@ -412,12 +425,12 @@ private fun AppUpdateCard(
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Обновления (GitHub Releases)",
+                        text = stringResource(R.string.updates_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Текущая сборка: $currentLabel",
+                        text = stringResource(R.string.updates_current_build, currentLabel),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -430,7 +443,10 @@ private fun AppUpdateCard(
                     )
                 } else {
                     FilledTonalIconButton(onClick = onCheckClick) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Проверить обновления")
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.cd_check_updates)
+                        )
                     }
                 }
             }
@@ -438,7 +454,7 @@ private fun AppUpdateCard(
             when (state) {
                 UpdateUiState.Idle, UpdateUiState.Checking -> {
                     Text(
-                        text = "Проверяю последний rolling-релиз...",
+                        text = stringResource(R.string.updates_checking),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -446,16 +462,16 @@ private fun AppUpdateCard(
 
                 is UpdateUiState.UpToDate -> {
                     Text(
-                        text = "Установлена актуальная сборка (${state.release.title}).",
+                        text = stringResource(R.string.updates_up_to_date, state.release.title),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFB5F1CC)
                     )
                 }
 
                 is UpdateUiState.Available -> {
-                    val sizeText = AppUpdater.formatBytes(state.release.assetSizeBytes)
+                    val sizeText = AppUpdater.formatBytes(context, state.release.assetSizeBytes)
                     Text(
-                        text = "Доступна новая сборка: ${state.release.title}" +
+                        text = stringResource(R.string.updates_available, state.release.title) +
                             if (sizeText.isNotEmpty()) " ($sizeText)" else "",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -485,7 +501,7 @@ private fun AppUpdateCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Скачать APK", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.updates_download_apk), fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -499,7 +515,7 @@ private fun AppUpdateCard(
                         onClick = onCheckClick,
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        Text("Повторить")
+                        Text(stringResource(R.string.updates_retry))
                     }
                 }
             }
@@ -531,9 +547,9 @@ private fun LiveMediaPreviewCard(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = if (session != null) {
-                        "Активный плеер: ${session.appLabel} ($sessionCount)"
+                        stringResource(R.string.preview_active_player, session.appLabel, sessionCount)
                     } else {
-                        "Нет активных медиа-сессий"
+                        stringResource(R.string.preview_no_sessions)
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = accent
@@ -541,14 +557,14 @@ private fun LiveMediaPreviewCard(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = session?.title ?: "Включи трек в любом плеере",
+                text = session?.title ?: stringResource(R.string.preview_no_track_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = session?.artist ?: "После выдачи доступа к уведомлениям трек появится здесь",
+                text = session?.artist ?: stringResource(R.string.preview_no_track_artist),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -560,7 +576,7 @@ private fun LiveMediaPreviewCard(
                     FilledTonalIconButton(onClick = { MediaHubService.skipPrevious() }) {
                         Icon(
                             painter = painterResource(R.drawable.ic_md3_skip_previous),
-                            contentDescription = "Previous"
+                            contentDescription = stringResource(R.string.cd_previous)
                         )
                     }
                     FilledTonalIconButton(
@@ -574,13 +590,13 @@ private fun LiveMediaPreviewCard(
                             painter = painterResource(
                                 if (session.isPlaying) R.drawable.ic_md3_pause else R.drawable.ic_md3_play
                             ),
-                            contentDescription = "Play/Pause"
+                            contentDescription = stringResource(R.string.cd_play_pause)
                         )
                     }
                     FilledTonalIconButton(onClick = { MediaHubService.skipNext() }) {
                         Icon(
                             painter = painterResource(R.drawable.ic_md3_skip_next),
-                            contentDescription = "Next"
+                            contentDescription = stringResource(R.string.cd_next)
                         )
                     }
                 }
@@ -608,27 +624,27 @@ private fun PermissionsSection(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Разрешения",
+                text = stringResource(R.string.permissions_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             PermissionRow(
-                title = "Доступ к уведомлениям",
-                subtitle = "Перехват всех плееров, обложек и очереди",
+                title = stringResource(R.string.perm_notification_title),
+                subtitle = stringResource(R.string.perm_notification_sub),
                 granted = state.notificationAccessGranted,
                 accent = accent,
                 onClick = onRequestNotification
             )
             PermissionRow(
-                title = "Спец. возможности (Blur & Edge)",
-                subtitle = "Живой блюр, зона свайпа и отслеживание клавиатуры",
+                title = stringResource(R.string.perm_a11y_title),
+                subtitle = stringResource(R.string.perm_a11y_sub),
                 granted = state.accessibilityGranted,
                 accent = accent,
                 onClick = onRequestAccessibility
             )
             PermissionRow(
-                title = "Фоновая работа",
-                subtitle = "Исключение из энергосбережения",
+                title = stringResource(R.string.perm_battery_title),
+                subtitle = stringResource(R.string.perm_battery_sub),
                 granted = state.batteryUnrestricted,
                 accent = accent,
                 onClick = onRequestBattery
@@ -711,15 +727,15 @@ private fun ColorSettingsCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Цвета плеера",
+                text = stringResource(R.string.colors_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val modes = listOf(
-                    ColorSourceMode.ALBUM_ART to "Обложка",
-                    ColorSourceMode.WALLPAPER to "Обои",
-                    ColorSourceMode.CUSTOM to "Свои"
+                    ColorSourceMode.ALBUM_ART to stringResource(R.string.color_mode_album),
+                    ColorSourceMode.WALLPAPER to stringResource(R.string.color_mode_wallpaper),
+                    ColorSourceMode.CUSTOM to stringResource(R.string.color_mode_custom)
                 )
                 modes.forEach { (mode, label) ->
                     FilterChip(
@@ -736,7 +752,7 @@ private fun ColorSettingsCard(
 
             if (settings.colorSourceMode == ColorSourceMode.CUSTOM) {
                 Text(
-                    text = "Акцент",
+                    text = stringResource(R.string.colors_accent_label),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -758,7 +774,7 @@ private fun ColorSettingsCard(
                 }
 
                 Text(
-                    text = "Фон карточки",
+                    text = stringResource(R.string.colors_card_bg_label),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -798,8 +814,11 @@ private fun LayoutSettingsCard(
     overlayError: String?,
     gestureZonePreviewPinned: Boolean,
     windowSizePreviewPinned: Boolean,
+    onResumeOverlayClick: () -> Unit,
+    onEdgeSideChange: (EdgeSide) -> Unit,
     onScaleChange: (Float) -> Unit,
     onBlurRadiusChange: (Int) -> Unit,
+    onAutoHideChange: (Int) -> Unit,
     onLandscapeToggle: (Boolean) -> Unit,
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
     onEdgeIndicatorAlphaChange: (Float) -> Unit,
@@ -825,7 +844,7 @@ private fun LayoutSettingsCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Размер окна и зона жеста",
+                text = stringResource(R.string.layout_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -833,31 +852,87 @@ private fun LayoutSettingsCard(
             if (!a11yRunning) {
                 Text(
                     text = if (a11yEnabledInSettings) {
-                        "Сервис спец. возможностей включён в настройках, но система его не запустила — выключи и снова включи тумблер OriginPlayer в Спец. возможностях."
+                        stringResource(R.string.a11y_rebind_hint)
                     } else {
-                        "Включи «Спец. возможности (Blur & Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад»."
+                        stringResource(R.string.a11y_enable_hint)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = accent
                 )
             } else {
+                val stripText = when {
+                    settings.overlayPaused -> stringResource(R.string.status_strip_paused)
+                    triggerAttached -> stringResource(R.string.status_strip_active)
+                    else -> stringResource(R.string.status_strip_hidden)
+                }
+                val kbText = stringResource(
+                    if (keyboardVisible) R.string.status_kb_open else R.string.status_kb_hidden
+                )
+                val blurText = stringResource(
+                    if (crossWindowBlurEnabled) R.string.status_blur_on else R.string.status_blur_off
+                )
                 Text(
-                    text = "Полоска: " +
-                        (if (triggerAttached) "активна" else "скрыта") +
-                        " • Клавиатура: " +
-                        (if (keyboardVisible) "открыта" else "скрыта") +
-                        " • Живой блюр: " +
-                        (if (crossWindowBlurEnabled) "вкл" else "откл. системой"),
+                    text = stringResource(R.string.status_summary, stripText, kbText, blurText),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB5F1CC)
+                    color = if (settings.overlayPaused) accent else Color(0xFFB5F1CC)
                 )
             }
+
+            if (settings.overlayPaused) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF282126))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.paused_banner_text),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onResumeOverlayClick,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(stringResource(R.string.paused_banner_resume))
+                    }
+                }
+            }
+
             if (!overlayError.isNullOrBlank()) {
                 Text(
-                    text = "Ошибка оверлея: $overlayError",
+                    text = stringResource(R.string.overlay_error_fmt, overlayError),
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFFFB4AB)
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.edge_side_label),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val sides = listOf(
+                        EdgeSide.LEFT to stringResource(R.string.edge_side_left),
+                        EdgeSide.RIGHT to stringResource(R.string.edge_side_right)
+                    )
+                    sides.forEach { (side, label) ->
+                        FilterChip(
+                            selected = settings.edgeSide == side,
+                            onClick = { onEdgeSideChange(side) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent,
+                                selectedLabelColor = onAccent
+                            )
+                        )
+                    }
+                }
             }
 
             Row(
@@ -865,9 +940,9 @@ private fun LayoutSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Предпросмотр области жеста", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.preview_gesture_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Подсветить зону блокировки жеста «Назад» у правого края",
+                        stringResource(R.string.preview_gesture_sub),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -888,9 +963,9 @@ private fun LayoutSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Предпросмотр размеров окна", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.preview_window_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Показать реальные границы окна плеера поверх экрана",
+                        stringResource(R.string.preview_window_sub),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -908,7 +983,12 @@ private fun LayoutSettingsCard(
 
             Column {
                 Text(
-                    text = "Масштаб плеера: ${(settings.scaleFactor * 100).roundToInt()}% (${portraitW}×${portraitH} dp)",
+                    text = stringResource(
+                        R.string.slider_scale_fmt,
+                        (settings.scaleFactor * 100f).roundToInt(),
+                        portraitW,
+                        portraitH
+                    ),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
@@ -922,9 +1002,9 @@ private fun LayoutSettingsCard(
             Column {
                 Text(
                     text = if (settings.blurRadiusDp > 0) {
-                        "Сила живого размытия: ${settings.blurRadiusDp} dp"
+                        stringResource(R.string.slider_blur_fmt, settings.blurRadiusDp)
                     } else {
-                        "Сила живого размытия: выкл"
+                        stringResource(R.string.slider_blur_off)
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -938,7 +1018,7 @@ private fun LayoutSettingsCard(
 
             Column {
                 Text(
-                    text = "Ширина зоны свайпа: ${settings.triggerWidthDp} dp",
+                    text = stringResource(R.string.slider_width_fmt, settings.triggerWidthDp),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
@@ -951,11 +1031,11 @@ private fun LayoutSettingsCard(
 
             Column {
                 Text(
-                    text = "Высота зоны свайпа: ${settings.triggerHeightDp} dp",
+                    text = stringResource(R.string.slider_height_fmt, settings.triggerHeightDp),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "Системный жест «Назад» блокируется внутри зоны (лимит Android — 200 dp)",
+                    text = stringResource(R.string.slider_height_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -969,7 +1049,7 @@ private fun LayoutSettingsCard(
 
             Column {
                 Text(
-                    text = "Отступ зоны снизу: ${settings.triggerBottomOffsetDp} dp",
+                    text = stringResource(R.string.slider_offset_fmt, settings.triggerBottomOffsetDp),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
@@ -985,9 +1065,9 @@ private fun LayoutSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Тонкий индикатор у края", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.edge_indicator_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Едва заметная полоска, чтобы помнить где свайпать",
+                        stringResource(R.string.edge_indicator_sub),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1005,7 +1085,10 @@ private fun LayoutSettingsCard(
             if (settings.showEdgeIndicator) {
                 Column {
                     Text(
-                        text = "Яркость индикатора: ${(settings.edgeIndicatorAlpha * 100f).roundToInt()}%",
+                        text = stringResource(
+                            R.string.edge_indicator_alpha_fmt,
+                            (settings.edgeIndicatorAlpha * 100f).roundToInt()
+                        ),
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Slider(
@@ -1021,9 +1104,12 @@ private fun LayoutSettingsCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("MD3E-волна при воспроизведении", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Плавная вертикальная волна пока играет музыка (пауза при выключенном экране)",
+                            stringResource(R.string.edge_indicator_wave_title),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            stringResource(R.string.edge_indicator_wave_sub),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1039,14 +1125,40 @@ private fun LayoutSettingsCard(
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.auto_hide_label),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val options = listOf(0, 5, 8, 12)
+                    options.forEach { sec ->
+                        val label = if (sec == 0) {
+                            stringResource(R.string.auto_hide_off)
+                        } else {
+                            stringResource(R.string.auto_hide_sec_fmt, sec)
+                        }
+                        FilterChip(
+                            selected = settings.autoHideSeconds == sec,
+                            onClick = { onAutoHideChange(sec) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent,
+                                selectedLabelColor = onAccent
+                            )
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Скрывать при клавиатуре", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.hide_keyboard_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Прятать полоску жеста и не открывать плеер при открытой клавиатуре",
+                        stringResource(R.string.hide_keyboard_sub),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1066,9 +1178,9 @@ private fun LayoutSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Горизонтальный режим", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.landscape_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Компактная колонка справа в ландшафте",
+                        stringResource(R.string.landscape_sub),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1083,8 +1195,6 @@ private fun LayoutSettingsCard(
                 )
             }
 
-            // Edge glow row removed
-
             FilledTonalButton(
                 onClick = onTestOverlayClick,
                 enabled = a11yRunning,
@@ -1096,7 +1206,7 @@ private fun LayoutSettingsCard(
                 )
             ) {
                 Text(
-                    text = "Тест шторки с живым размытием",
+                    text = stringResource(R.string.test_overlay_btn),
                     fontWeight = FontWeight.Bold
                 )
             }

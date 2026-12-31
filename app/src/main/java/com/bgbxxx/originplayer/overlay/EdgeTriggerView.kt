@@ -15,6 +15,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import androidx.core.graphics.ColorUtils
+import com.bgbxxx.originplayer.data.EdgeSide
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
@@ -23,7 +24,7 @@ import kotlin.math.sin
 
 class EdgeTriggerView(
     context: Context,
-    private val onSwipeLeft: () -> Unit
+    private val onSwipeInward: () -> Unit
 ) : View(context) {
 
     private val exclusionRect = Rect()
@@ -56,16 +57,18 @@ class EdgeTriggerView(
     }
 
     private val cornerRadii = FloatArray(8)
+    private val cornerRadiusPx = dp(14f)
     private val swipeThresholdPx = dp(24f)
     private val maxExclusionHeightPx = dp(200f).toInt()
     private val maxWaveAmpPx = dp(1.9f)
     private val waveLengthPx = dp(18f)
     private val waveStepPx = dp(2.5f).coerceAtLeast(2f)
-    private val restingRightInsetPx = dp(3.6f)
+    private val restingEdgeInsetPx = dp(3.6f)
 
     private var pillTopPx = 0f
     private var pillBottomPx = 0f
 
+    private var edgeSide: EdgeSide = EdgeSide.RIGHT
     private var previewHighlighted: Boolean = false
     private var subtleIndicator: Boolean = false
     private var indicatorAlpha: Float = 0.54f
@@ -87,24 +90,38 @@ class EdgeTriggerView(
     init {
         isClickable = true
         isFocusable = false
-        val r = dp(14f)
-        cornerRadii[0] = r; cornerRadii[1] = r
-        cornerRadii[2] = 0f; cornerRadii[3] = 0f
-        cornerRadii[4] = 0f; cornerRadii[5] = 0f
-        cornerRadii[6] = r; cornerRadii[7] = r
+        applyCornerRadiiForSide(EdgeSide.RIGHT)
+    }
+
+    private fun applyCornerRadiiForSide(side: EdgeSide) {
+        val r = cornerRadiusPx
+        if (side == EdgeSide.LEFT) {
+            cornerRadii[0] = 0f; cornerRadii[1] = 0f
+            cornerRadii[2] = r; cornerRadii[3] = r
+            cornerRadii[4] = r; cornerRadii[5] = r
+            cornerRadii[6] = 0f; cornerRadii[7] = 0f
+        } else {
+            cornerRadii[0] = r; cornerRadii[1] = r
+            cornerRadii[2] = 0f; cornerRadii[3] = 0f
+            cornerRadii[4] = 0f; cornerRadii[5] = 0f
+            cornerRadii[6] = r; cornerRadii[7] = r
+        }
     }
 
     fun updateStyle(
         highlightPreview: Boolean,
         showSubtleIndicator: Boolean,
+        edgeSide: EdgeSide = EdgeSide.RIGHT,
         indicatorAlpha: Float = 0.54f,
         waveEnabled: Boolean = false,
         isPlaying: Boolean = false,
         screenInteractive: Boolean = true
     ) {
         val clampedAlpha = indicatorAlpha.coerceIn(0.15f, 1.0f)
+        val sideChanged = this.edgeSide != edgeSide
         val alphaChanged = abs(this.indicatorAlpha - clampedAlpha) > 0.004f
-        val visualChanged = previewHighlighted != highlightPreview ||
+        val visualChanged = sideChanged ||
+            previewHighlighted != highlightPreview ||
             subtleIndicator != showSubtleIndicator ||
             alphaChanged
         val animChanged = this.waveEnabled != waveEnabled ||
@@ -113,12 +130,20 @@ class EdgeTriggerView(
             previewHighlighted != highlightPreview ||
             subtleIndicator != showSubtleIndicator
 
+        this.edgeSide = edgeSide
         previewHighlighted = highlightPreview
         subtleIndicator = showSubtleIndicator
         this.indicatorAlpha = clampedAlpha
         this.waveEnabled = waveEnabled
         this.isPlaying = isPlaying
         this.screenInteractive = screenInteractive
+
+        if (sideChanged) {
+            applyCornerRadiiForSide(edgeSide)
+            if (width > 0 && height > 0) {
+                rebuildPaths(width, height)
+            }
+        }
 
         val alphaByte = (clampedAlpha * 255f).roundToInt().coerceIn(38, 255)
         indicatorPaint.color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), alphaByte)
@@ -143,7 +168,6 @@ class EdgeTriggerView(
     private fun updateWaveAnimation() {
         val active = shouldAnimateWave()
         if (!screenInteractive || !isAttachedToWindow || !windowVisible || !subtleIndicator || !waveEnabled || previewHighlighted) {
-            // Stop all animators immediately when screen is off, hidden, or feature disabled (0% CPU/LTPO impact).
             ampAnimator?.cancel()
             ampAnimator = null
             waveAnimator?.cancel()
@@ -239,7 +263,11 @@ class EdgeTriggerView(
         zonePath.reset()
         if (w <= 0 || h <= 0) return
         val inset = dp(1f)
-        drawRect.set(inset, inset, w.toFloat(), h.toFloat() - inset)
+        if (edgeSide == EdgeSide.LEFT) {
+            drawRect.set(0f, inset, w.toFloat() - inset, h.toFloat() - inset)
+        } else {
+            drawRect.set(inset, inset, w.toFloat(), h.toFloat() - inset)
+        }
         zonePath.addRoundRect(drawRect, cornerRadii, Path.Direction.CW)
 
         val pillH = (h * 0.48f).coerceIn(dp(24f), dp(64f))
@@ -255,11 +283,17 @@ class EdgeTriggerView(
                 canvas.drawPath(zonePath, fillPaint)
                 canvas.drawPath(zonePath, strokePaint)
 
-                val cx = width * 0.54f
                 val cy = height * 0.5f
                 val arm = dp(4.5f).coerceAtMost(width * 0.28f)
-                canvas.drawLine(cx + arm * 0.5f, cy - arm, cx - arm * 0.5f, cy, chevronPaint)
-                canvas.drawLine(cx - arm * 0.5f, cy, cx + arm * 0.5f, cy + arm, chevronPaint)
+                if (edgeSide == EdgeSide.LEFT) {
+                    val cx = width * 0.46f
+                    canvas.drawLine(cx - arm * 0.5f, cy - arm, cx + arm * 0.5f, cy, chevronPaint)
+                    canvas.drawLine(cx + arm * 0.5f, cy, cx - arm * 0.5f, cy + arm, chevronPaint)
+                } else {
+                    val cx = width * 0.54f
+                    canvas.drawLine(cx + arm * 0.5f, cy - arm, cx - arm * 0.5f, cy, chevronPaint)
+                    canvas.drawLine(cx - arm * 0.5f, cy, cx + arm * 0.5f, cy + arm, chevronPaint)
+                }
             }
             subtleIndicator -> {
                 drawSubtleIndicator(canvas)
@@ -272,11 +306,16 @@ class EdgeTriggerView(
         if (len <= 1f) return
 
         val halfStroke = indicatorPaint.strokeWidth / 2f
-        val maxFitAmp = ((width - restingRightInsetPx - halfStroke - dp(1f)) / 2f)
+        val maxFitAmp = ((width - restingEdgeInsetPx - halfStroke - dp(1f)) / 2f)
             .coerceIn(0f, maxWaveAmpPx)
         val amp = maxFitAmp * ampFactor
-        val centerX = (width - restingRightInsetPx - amp)
-            .coerceAtLeast(halfStroke + amp + dp(0.8f))
+        val centerX = if (edgeSide == EdgeSide.LEFT) {
+            (restingEdgeInsetPx + amp)
+                .coerceAtMost(width - halfStroke - amp - dp(0.8f))
+        } else {
+            (width - restingEdgeInsetPx - amp)
+                .coerceAtLeast(halfStroke + amp + dp(0.8f))
+        }
 
         if (amp < 0.12f) {
             canvas.drawLine(centerX, pillTopPx, centerX, pillBottomPx, indicatorPaint)
@@ -314,12 +353,16 @@ class EdgeTriggerView(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!swipeTriggered) {
-                    val dx = downRawX - event.rawX
+                    val dx = if (edgeSide == EdgeSide.LEFT) {
+                        event.rawX - downRawX
+                    } else {
+                        downRawX - event.rawX
+                    }
                     val dy = abs(event.rawY - downRawY)
                     if (dx >= swipeThresholdPx && dx > dy * 1.15f) {
                         swipeTriggered = true
                         performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        onSwipeLeft()
+                        onSwipeInward()
                     }
                 }
                 return true

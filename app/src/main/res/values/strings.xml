@@ -1,7 +1,113 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OriginPlayer</string>
+    <string name="app_subtitle">MD3E media sheet with live blur for Android 12+</string>
     <string name="media_service_label">OriginPlayer Media Hub</string>
     <string name="accessibility_service_label">OriginPlayer Blur &amp; Edge Trigger</string>
-    <string name="accessibility_service_description">Используется для отображения зоны свайпа у края экрана и панели управления музыкой с живым системным размытием.</string>
+    <string name="accessibility_service_description">Used to display the edge swipe zone and music control panel with live system blur.</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_active">Active</string>
+    <string name="qs_tile_paused">Paused</string>
+    <string name="qs_tile_disabled">Enable Accessibility</string>
+
+    <!-- Media fallback -->
+    <string name="media_untitled">Untitled</string>
+    <string name="overlay_no_player_title">No active player</string>
+    <string name="overlay_no_player_artist">Start playing music in any app</string>
+
+    <!-- Live media preview card -->
+    <string name="preview_active_player">Active player: %1$s (%2$d)</string>
+    <string name="preview_no_sessions">No active media sessions</string>
+    <string name="preview_no_track_title">Play a track in any player</string>
+    <string name="preview_no_track_artist">Once notification access is granted, the current track appears here</string>
+    <string name="cd_previous">Previous</string>
+    <string name="cd_play_pause">Play or pause</string>
+    <string name="cd_next">Next</string>
+    <string name="cd_check_updates">Check for updates</string>
+
+    <!-- Updates card -->
+    <string name="updates_title">Updates (GitHub Releases)</string>
+    <string name="updates_current_build">Current build: %1$s</string>
+    <string name="updates_checking">Checking latest rolling release…</string>
+    <string name="updates_up_to_date">Up to date (%1$s).</string>
+    <string name="updates_available">New build available: %1$s</string>
+    <string name="updates_download_apk">Download APK</string>
+    <string name="updates_retry">Retry</string>
+    <string name="updates_err_check">Failed to check for updates</string>
+    <string name="updates_err_open">Failed to open APK download link</string>
+    <string name="updates_err_not_published">Release \'%1$s\' is not published on GitHub yet</string>
+    <string name="updates_err_http">GitHub API returned HTTP %1$d</string>
+    <string name="updates_err_no_apk">No .apk asset found in release \'%1$s\'</string>
+    <string name="format_mb">%1$.1f MB</string>
+
+    <!-- Permissions -->
+    <string name="permissions_title">Permissions</string>
+    <string name="perm_notification_title">Notification access</string>
+    <string name="perm_notification_sub">Read active players, album art, seeking, and likes</string>
+    <string name="perm_a11y_title">Accessibility (Blur &amp; Edge)</string>
+    <string name="perm_a11y_sub">Live blur, edge swipe zone, and keyboard detection</string>
+    <string name="perm_battery_title">Background activity</string>
+    <string name="perm_battery_sub">Exempt from battery optimization</string>
+
+    <!-- Color settings -->
+    <string name="colors_title">Player colors</string>
+    <string name="color_mode_album">Album art</string>
+    <string name="color_mode_wallpaper">Wallpaper</string>
+    <string name="color_mode_custom">Custom</string>
+    <string name="colors_accent_label">Accent</string>
+    <string name="colors_card_bg_label">Card background</string>
+
+    <!-- Layout & gesture settings -->
+    <string name="layout_title">Window size &amp; gesture zone</string>
+    <string name="a11y_rebind_hint">Accessibility is enabled in Settings, but the system hasn\'t started the service — toggle OriginPlayer off and on again in Accessibility.</string>
+    <string name="a11y_enable_hint">Enable \"Accessibility (Blur &amp; Edge)\" above to preview overlays on screen and block the system Back gesture.</string>
+    <string name="status_summary">Strip: %1$s • Keyboard: %2$s • Live blur: %3$s</string>
+    <string name="status_strip_active">active</string>
+    <string name="status_strip_paused">paused</string>
+    <string name="status_strip_hidden">hidden</string>
+    <string name="status_kb_open">open</string>
+    <string name="status_kb_hidden">hidden</string>
+    <string name="status_blur_on">on</string>
+    <string name="status_blur_off">disabled by system</string>
+    <string name="overlay_error_fmt">Overlay error: %1$s</string>
+    <string name="paused_banner_text">Edge trigger is paused (Quick Settings tile)</string>
+    <string name="paused_banner_resume">Resume</string>
+
+    <string name="edge_side_label">Screen edge</string>
+    <string name="edge_side_left">Left</string>
+    <string name="edge_side_right">Right</string>
+
+    <string name="preview_gesture_title">Preview gesture zone</string>
+    <string name="preview_gesture_sub">Highlight the Back-gesture exclusion zone at the screen edge</string>
+    <string name="preview_window_title">Preview window size</string>
+    <string name="preview_window_sub">Show the actual player card bounds on screen</string>
+
+    <string name="slider_scale_fmt">Player scale: %1$d%% (%2$d×%3$d dp)</string>
+    <string name="slider_blur_fmt">Live blur strength: %1$d dp</string>
+    <string name="slider_blur_off">Live blur strength: off</string>
+    <string name="slider_width_fmt">Swipe zone width: %1$d dp</string>
+    <string name="slider_height_fmt">Swipe zone height: %1$d dp</string>
+    <string name="slider_height_hint">System Back gesture is blocked inside the zone (Android 200 dp limit)</string>
+    <string name="slider_offset_fmt">Bottom offset: %1$d dp</string>
+
+    <string name="edge_indicator_title">Subtle edge indicator</string>
+    <string name="edge_indicator_sub">Minimal pill at the screen edge so you know where to swipe</string>
+    <string name="edge_indicator_alpha_fmt">Indicator brightness: %1$d%%</string>
+    <string name="edge_indicator_wave_title">MD3E playback wave</string>
+    <string name="edge_indicator_wave_sub">Smooth vertical wave while playing (pauses when screen is off)</string>
+
+    <string name="auto_hide_label">Auto-hide panel</string>
+    <string name="auto_hide_off">Off</string>
+    <string name="auto_hide_sec_fmt">%1$ds</string>
+
+    <string name="hide_keyboard_title">Hide with keyboard</string>
+    <string name="hide_keyboard_sub">Hide the trigger strip and avoid opening while typing</string>
+    <string name="landscape_title">Landscape mode</string>
+    <string name="landscape_sub">Compact side panel in landscape orientation</string>
+    <string name="test_overlay_btn">Test live-blur media sheet</string>
+
+    <!-- WindowSizePreviewView badge -->
+    <string name="size_badge_portrait">%1$d×%2$d dp • %3$d%%</string>
+    <string name="size_badge_landscape">%1$d×%2$d dp • %3$d%% • Landscape</string>
 </resources>

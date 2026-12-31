@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.View
 import androidx.core.graphics.ColorUtils
+import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.theme.PlayerPalette
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -66,12 +67,10 @@ class WindowSizePreviewView(context: Context) : View(context) {
         val s = spec ?: return
         val scale = s.scaleFactor
 
-        // 1. Exact scaled MD3E player card bounds
         val cardRadius = dp(28f * scale)
         canvas.drawRoundRect(s.cardRect, cardRadius, cardRadius, cardFillPaint)
         canvas.drawRoundRect(s.cardRect, cardRadius, cardRadius, cardStrokePaint)
 
-        // 2. Proportional MD3E wireframe inside card
         val pad = dp(16f * scale)
         val innerLeft = s.cardRect.left + pad
         val innerRight = s.cardRect.right - pad
@@ -124,12 +123,11 @@ class WindowSizePreviewView(context: Context) : View(context) {
         tmpRect.set(centerCx + playW / 2f + gap, sideTop, centerCx + playW / 2f + gap + sideSize, sideTop + sideSize)
         canvas.drawRoundRect(tmpRect, sideSize / 2f, sideSize / 2f, skeletonPaint)
 
-        // 3. Size badge above card
         val pct = (s.scaleFactor * 100f).roundToInt()
         val label = if (s.isLandscape) {
-            "${s.widthDp}×${s.heightDp} dp • ${pct}% • Горизонт."
+            context.getString(R.string.size_badge_landscape, s.widthDp, s.heightDp, pct)
         } else {
-            "${s.widthDp}×${s.heightDp} dp • ${pct}%"
+            context.getString(R.string.size_badge_portrait, s.widthDp, s.heightDp, pct)
         }
         val textW = badgeTextPaint.measureText(label)
         val badgeW = textW + dp(20f)

@@ -1,6 +1,7 @@
 package com.bgbxxx.originplayer.overlay
 
 import android.graphics.RectF
+import com.bgbxxx.originplayer.data.EdgeSide
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -9,7 +10,8 @@ data class OverlayLayoutSpec(
     val widthDp: Int,
     val heightDp: Int,
     val scaleFactor: Float,
-    val isLandscape: Boolean
+    val isLandscape: Boolean,
+    val edgeSide: EdgeSide = EdgeSide.RIGHT
 )
 
 object PlayerOverlayGeometry {
@@ -26,7 +28,8 @@ object PlayerOverlayGeometry {
         density: Float,
         bottomInsetPx: Int,
         scaleFactor: Float,
-        isLandscape: Boolean
+        isLandscape: Boolean,
+        edgeSide: EdgeSide = EdgeSide.RIGHT
     ): OverlayLayoutSpec {
         val safeDensity = density.coerceAtLeast(1f)
         val screenW = screenWidthPx.coerceAtLeast(1).toFloat()
@@ -50,8 +53,13 @@ object PlayerOverlayGeometry {
 
             val wPx = widthDp * safeDensity
             val hPx = heightDp * safeDensity
-            rightPx = screenW - 14f * safeDensity
-            leftPx = (rightPx - wPx).coerceAtLeast(12f * safeDensity)
+            if (edgeSide == EdgeSide.LEFT) {
+                leftPx = 14f * safeDensity
+                rightPx = (leftPx + wPx).coerceAtMost(screenW - 12f * safeDensity)
+            } else {
+                rightPx = screenW - 14f * safeDensity
+                leftPx = (rightPx - wPx).coerceAtLeast(12f * safeDensity)
+            }
             topPx = ((screenH - hPx) / 2f).coerceAtLeast(16f * safeDensity)
             bottomPx = (topPx + hPx).coerceAtMost(screenH - 12f * safeDensity)
         } else {
@@ -60,8 +68,13 @@ object PlayerOverlayGeometry {
 
             val wPx = widthDp * safeDensity
             val hPx = heightDp * safeDensity
-            rightPx = screenW - 12f * safeDensity
-            leftPx = (rightPx - wPx).coerceAtLeast(12f * safeDensity)
+            if (edgeSide == EdgeSide.LEFT) {
+                leftPx = 12f * safeDensity
+                rightPx = (leftPx + wPx).coerceAtMost(screenW - 12f * safeDensity)
+            } else {
+                rightPx = screenW - 12f * safeDensity
+                leftPx = (rightPx - wPx).coerceAtLeast(12f * safeDensity)
+            }
             val bottomMargin = max(24f * safeDensity, bottomInsetPx + 14f * safeDensity)
             bottomPx = (screenH - bottomMargin).coerceAtMost(screenH - 12f * safeDensity)
             topPx = (bottomPx - hPx).coerceAtLeast(24f * safeDensity)
@@ -72,7 +85,8 @@ object PlayerOverlayGeometry {
             widthDp = widthDp.roundToInt(),
             heightDp = heightDp.roundToInt(),
             scaleFactor = scale,
-            isLandscape = isLandscape
+            isLandscape = isLandscape,
+            edgeSide = edgeSide
         )
     }
 }

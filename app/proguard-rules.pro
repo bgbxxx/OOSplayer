@@ -5,9 +5,11 @@
 # Keep services, custom overlay views, and enums used with valueOf()
 -keep class com.bgbxxx.originplayer.media.MediaHubService { *; }
 -keep class com.bgbxxx.originplayer.service.EdgeAccessibilityService { *; }
+-keep class com.bgbxxx.originplayer.service.OriginPlayerTileService { *; }
 -keep class com.bgbxxx.originplayer.overlay.EdgeTriggerView { *; }
 -keep class com.bgbxxx.originplayer.overlay.WindowSizePreviewView { *; }
 -keep class com.bgbxxx.originplayer.overlay.PlayerOverlayView { *; }
 -keep class com.bgbxxx.originplayer.overlay.ExpressiveButtonGroup { *; }
 -keep class com.bgbxxx.originplayer.overlay.WavySeekBarView { *; }
 -keep enum com.bgbxxx.originplayer.theme.ColorSourceMode { *; }
+-keep enum com.bgbxxx.originplayer.data.EdgeSide { *; }

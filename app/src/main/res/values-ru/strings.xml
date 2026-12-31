@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OriginPlayer</string>
+    <string name="app_subtitle">MD3E медиа-шторка с живым размытием для Android 12+</string>
+    <string name="media_service_label">OriginPlayer Media Hub</string>
+    <string name="accessibility_service_label">OriginPlayer Blur &amp; Edge Trigger</string>
+    <string name="accessibility_service_description">Используется для отображения зоны свайпа у края экрана и панели управления музыкой с живым системным размытием.</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_active">Активен</string>
+    <string name="qs_tile_paused">На паузе</string>
+    <string name="qs_tile_disabled">Нет доступа</string>
+
+    <!-- Media fallback -->
+    <string name="media_untitled">Без названия</string>
+    <string name="overlay_no_player_title">Нет активного плеера</string>
+    <string name="overlay_no_player_artist">Включи музыку в любом приложении</string>
+
+    <!-- Live media preview card -->
+    <string name="preview_active_player">Активный плеер: %1$s (%2$d)</string>
+    <string name="preview_no_sessions">Нет активных медиа-сессий</string>
+    <string name="preview_no_track_title">Включи трек в любом плеере</string>
+    <string name="preview_no_track_artist">После выдачи доступа к уведомлениям трек появится здесь</string>
+    <string name="cd_previous">Предыдущий</string>
+    <string name="cd_play_pause">Пауза / воспроизведение</string>
+    <string name="cd_next">Следующий</string>
+    <string name="cd_check_updates">Проверить обновления</string>
+
+    <!-- Updates card -->
+    <string name="updates_title">Обновления (GitHub Releases)</string>
+    <string name="updates_current_build">Текущая сборка: %1$s</string>
+    <string name="updates_checking">Проверяю последний rolling-релиз…</string>
+    <string name="updates_up_to_date">Установлена актуальная сборка (%1$s).</string>
+    <string name="updates_available">Доступна новая сборка: %1$s</string>
+    <string name="updates_download_apk">Скачать APK</string>
+    <string name="updates_retry">Повторить</string>
+    <string name="updates_err_check">Не удалось проверить обновления</string>
+    <string name="updates_err_open">Не удалось открыть ссылку на APK</string>
+    <string name="updates_err_not_published">Релиз \'%1$s\' ещё не опубликован на GitHub</string>
+    <string name="updates_err_http">GitHub API вернул HTTP %1$d</string>
+    <string name="updates_err_no_apk">В релизе \'%1$s\' не найден .apk файл</string>
+    <string name="format_mb">%1$.1f МБ</string>
+
+    <!-- Permissions -->
+    <string name="permissions_title">Разрешения</string>
+    <string name="perm_notification_title">Доступ к уведомлениям</string>
+    <string name="perm_notification_sub">Перехват всех плееров, обложек, перемотки и лайков</string>
+    <string name="perm_a11y_title">Спец. возможности (Blur &amp; Edge)</string>
+    <string name="perm_a11y_sub">Живой блюр, зона свайпа и отслеживание клавиатуры</string>
+    <string name="perm_battery_title">Фоновая работа</string>
+    <string name="perm_battery_sub">Исключение из энергосбережения</string>
+
+    <!-- Color settings -->
+    <string name="colors_title">Цвета плеера</string>
+    <string name="color_mode_album">Обложка</string>
+    <string name="color_mode_wallpaper">Обои</string>
+    <string name="color_mode_custom">Свои</string>
+    <string name="colors_accent_label">Акцент</string>
+    <string name="colors_card_bg_label">Фон карточки</string>
+
+    <!-- Layout & gesture settings -->
+    <string name="layout_title">Размер окна и зона жеста</string>
+    <string name="a11y_rebind_hint">Сервис спец. возможностей включён в настройках, но система его не запустила — выключи и снова включи тумблер OriginPlayer в Спец. возможностях.</string>
+    <string name="a11y_enable_hint">Включи «Спец. возможности (Blur &amp; Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад».</string>
+    <string name="status_summary">Полоска: %1$s • Клавиатура: %2$s • Живой блюр: %3$s</string>
+    <string name="status_strip_active">активна</string>
+    <string name="status_strip_paused">на паузе</string>
+    <string name="status_strip_hidden">скрыта</string>
+    <string name="status_kb_open">открыта</string>
+    <string name="status_kb_hidden">скрыта</string>
+    <string name="status_blur_on">вкл</string>
+    <string name="status_blur_off">откл. системой</string>
+    <string name="overlay_error_fmt">Ошибка оверлея: %1$s</string>
+    <string name="paused_banner_text">Полоска на паузе (плитка быстрых настроек)</string>
+    <string name="paused_banner_resume">Включить</string>
+
+    <string name="edge_side_label">Край экрана</string>
+    <string name="edge_side_left">Слева</string>
+    <string name="edge_side_right">Справа</string>
+
+    <string name="preview_gesture_title">Предпросмотр области жеста</string>
+    <string name="preview_gesture_sub">Подсветить зону блокировки жеста «Назад» у края экрана</string>
+    <string name="preview_window_title">Предпросмотр размеров окна</string>
+    <string name="preview_window_sub">Показать реальные границы окна плеера поверх экрана</string>
+
+    <string name="slider_scale_fmt">Масштаб плеера: %1$d%% (%2$d×%3$d dp)</string>
+    <string name="slider_blur_fmt">Сила живого размытия: %1$d dp</string>
+    <string name="slider_blur_off">Сила живого размытия: выкл</string>
+    <string name="slider_width_fmt">Ширина зоны свайпа: %1$d dp</string>
+    <string name="slider_height_fmt">Высота зоны свайпа: %1$d dp</string>
+    <string name="slider_height_hint">Системный жест «Назад» блокируется внутри зоны (лимит Android — 200 dp)</string>
+    <string name="slider_offset_fmt">Отступ зоны снизу: %1$d dp</string>
+
+    <string name="edge_indicator_title">Тонкий индикатор у края</string>
+    <string name="edge_indicator_sub">Едва заметная полоска, чтобы помнить где свайпать</string>
+    <string name="edge_indicator_alpha_fmt">Яркость индикатора: %1$d%%</string>
+    <string name="edge_indicator_wave_title">MD3E-волна при воспроизведении</string>
+    <string name="edge_indicator_wave_sub">Плавная вертикальная волна пока играет музыка (пауза при выключенном экране)</string>
+
+    <string name="auto_hide_label">Автоскрытие панели</string>
+    <string name="auto_hide_off">Выкл</string>
+    <string name="auto_hide_sec_fmt">%1$d с</string>
+
+    <string name="hide_keyboard_title">Скрывать при клавиатуре</string>
+    <string name="hide_keyboard_sub">Прятать полоску жеста и не открывать плеер при открытой клавиатуре</string>
+    <string name="landscape_title">Горизонтальный режим</string>
+    <string name="landscape_sub">Компактная колонка сбоку в ландшафте</string>
+    <string name="test_overlay_btn">Тест шторки с живым размытием</string>
+
+    <!-- WindowSizePreviewView badge -->
+    <string name="size_badge_portrait">%1$d×%2$d dp • %3$d%%</string>
+    <string name="size_badge_landscape">%1$d×%2$d dp • %3$d%% • Горизонт.</string>
+</resources>

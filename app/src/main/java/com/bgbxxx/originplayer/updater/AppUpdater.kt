@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.bgbxxx.originplayer.BuildConfig
+import com.bgbxxx.originplayer.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -33,7 +34,8 @@ object AppUpdater {
     private val versionTitleRegex = Regex("1\\.0\\.([0-9a-f]{7,12})#(\\d+)", RegexOption.IGNORE_CASE)
     private val shaAssetRegex = Regex("1\\.0\\.([0-9a-f]{7,12})(?:-b(\\d+))?\\.apk$", RegexOption.IGNORE_CASE)
 
-    suspend fun checkLatestRelease(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+    suspend fun checkLatestRelease(context: Context): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
         runCatching {
             val apiUrl = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/tags/$RELEASE_TAG"
             val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
@@ -48,10 +50,10 @@ object AppUpdater {
             try {
                 val code = conn.responseCode
                 if (code == 404) {
-                    error("Релиз '$RELEASE_TAG' ещё не опубликован на GitHub")
+                    error(appContext.getString(R.string.updates_err_not_published, RELEASE_TAG))
                 }
                 if (code !in 200..299) {
-                    error("GitHub API вернул HTTP $code")
+                    error(appContext.getString(R.string.updates_err_http, code))
                 }
 
                 val jsonText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -99,7 +101,7 @@ object AppUpdater {
                 val finalName = preferredName.ifBlank { fallbackName }
                 val finalSize = if (preferredUrl.isNotBlank()) preferredSize else fallbackSize
                 if (finalUrl.isBlank()) {
-                    error("В релизе '$tagName' не найден .apk файл")
+                    error(appContext.getString(R.string.updates_err_no_apk, tagName))
                 }
 
                 val titleMatch = versionTitleRegex.find(title)
@@ -151,9 +153,9 @@ object AppUpdater {
         context.startActivity(intent)
     }
 
-    fun formatBytes(bytes: Long): String {
+    fun formatBytes(context: Context, bytes: Long): String {
         if (bytes <= 0L) return ""
         val mb = bytes / (1024.0 * 1024.0)
-        return String.format(Locale.getDefault(), "%.1f МБ", mb)
+        return context.getString(R.string.format_mb, mb)
     }
 }

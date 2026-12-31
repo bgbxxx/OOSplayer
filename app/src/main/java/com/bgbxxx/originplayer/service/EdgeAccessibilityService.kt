@@ -28,6 +28,7 @@ class EdgeAccessibilityService : AccessibilityService() {
 
         overlayManager?.stop()
         overlayManager = OverlayWindowManager(this, PlayerPrefs(this)).also { it.start() }
+        OriginPlayerTileService.requestTileRefresh(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -74,6 +75,7 @@ class EdgeAccessibilityService : AccessibilityService() {
         overlayManager = null
         _isRunning.value = false
         _isKeyboardVisible.value = false
+        OriginPlayerTileService.requestTileRefresh(this)
         super.onDestroy()
     }
 

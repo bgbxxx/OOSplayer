@@ -10,7 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import androidx.core.content.ContextCompat
 import android.util.Log
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
@@ -19,12 +18,15 @@ import android.view.MotionEvent
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.EdgeSide
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
 import com.bgbxxx.originplayer.service.EdgeAccessibilityService
+import com.bgbxxx.originplayer.service.OriginPlayerTileService
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,7 @@ class OverlayWindowManager(
     private var lastTriggerWidthPx: Int = -1
     private var lastTriggerHeightPx: Int = -1
     private var lastTriggerBottomOffsetPx: Int = -1
+    private var lastTriggerEdgeSide: EdgeSide? = null
     private var sizePreviewView: WindowSizePreviewView? = null
 
     private var screenInteractive: Boolean = queryScreenInteractive()
@@ -73,6 +76,7 @@ class OverlayWindowManager(
 
     private var playerDialog: Dialog? = null
     private var playerOverlayView: PlayerOverlayView? = null
+    private var playerEdgeSide: EdgeSide = EdgeSide.RIGHT
     private var playerBaseX: Int = 0
     private var lastAppliedDragX: Int = Int.MIN_VALUE
     private var lastAppliedDragAlpha: Float = -1f
@@ -135,6 +139,7 @@ class OverlayWindowManager(
                 StateBundle(settings, sessions, selectedPkg, env.first, env.second, preview)
             }.collect { bundle ->
                 runCatching {
+                    val prevPaused = lastSettings.overlayPaused
                     lastSettings = bundle.settings
                     lastSessions = bundle.sessions
                     lastSelectedPkg = bundle.selectedPkg
@@ -142,9 +147,16 @@ class OverlayWindowManager(
                     lastKeyboardVisible = bundle.isKeyboardVisible
                     lastPreview = bundle.preview
 
+                    if (prevPaused != bundle.settings.overlayPaused) {
+                        OriginPlayerTileService.requestTileRefresh(service)
+                        if (bundle.settings.overlayPaused && playerDialog != null) {
+                            dismissPlayerOverlay(reapply = false)
+                        }
+                    }
+
                     if (bundle.preview.openPlayerSeq != lastOpenSeq) {
                         lastOpenSeq = bundle.preview.openPlayerSeq
-                        openPlayerOverlay(bypassKeyboardGuard = true)
+                        openPlayerOverlay(bypassGuards = true)
                     }
                     applyAllOverlays()
                 }.onFailure { err ->
@@ -187,8 +199,13 @@ class OverlayWindowManager(
     private fun queryCrossWindowBlurEnabled(): Boolean =
         runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
 
-    private fun activeSession(): MediaSessionSnapshot? =
-        lastSessions.firstOrNull { it.packageName == lastSelectedPkg } ?: lastSessions.firstOrNull()
+    private fun activeSessionInfo(): Triple<MediaSessionSnapshot?, Int, Int> {
+        val count = lastSessions.size
+        if (count == 0) return Triple(null, 0, 0)
+        val idx = lastSessions.indexOfFirst { it.packageName == lastSelectedPkg }
+        val resolvedIdx = if (idx >= 0) idx else 0
+        return Triple(lastSessions[resolvedIdx], resolvedIdx + 1, count)
+    }
 
     private fun computeTargetBlurPx(): Int {
         val radiusDp = lastSettings.blurRadiusDp.coerceIn(0, 40)
@@ -215,7 +232,7 @@ class OverlayWindowManager(
 
     private fun applyAllOverlays() {
         val now = SystemClock.uptimeMillis()
-        val session = activeSession()
+        val (session, sessionIndex, sessionCount) = activeSessionInfo()
         val palette = PlayerThemeResolver.resolve(
             context = service,
             mode = lastSettings.colorSourceMode,
@@ -226,10 +243,11 @@ class OverlayWindowManager(
         val playerOpen = playerDialog != null
         val allowedInOrientation = !lastLandscape || lastSettings.allowLandscape
         val blockedByKeyboard = lastSettings.hideOnKeyboard && lastKeyboardVisible
+        val paused = lastSettings.overlayPaused
 
         val gestureHighlight = lastPreview.gestureZonePinned ||
             lastPreview.gestureZonePulseUntilMs > now
-        if (!playerOpen && ((!blockedByKeyboard && allowedInOrientation) || gestureHighlight)) {
+        if (!playerOpen && ((!paused && !blockedByKeyboard && allowedInOrientation) || gestureHighlight)) {
             ensureEdgeTriggerAttached(gestureHighlight, isPlaying = session?.isPlaying == true)
         } else {
             removeEdgeTrigger()
@@ -252,6 +270,8 @@ class OverlayWindowManager(
         playerOverlayView?.bindState(
             settings = lastSettings,
             session = session,
+            sessionIndex = sessionIndex,
+            sessionCount = sessionCount,
             liveBlurActive = liveBlurActive
         )
         _triggerAttached.value = edgeTriggerView != null
@@ -266,35 +286,44 @@ class OverlayWindowManager(
         }
     }
 
+    private fun buildEdgeTriggerLayoutParams(
+        widthPx: Int,
+        heightPx: Int,
+        bottomOffsetPx: Int,
+        edgeSide: EdgeSide
+    ): WindowManager.LayoutParams = WindowManager.LayoutParams(
+        widthPx,
+        heightPx,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = (if (edgeSide == EdgeSide.LEFT) Gravity.START else Gravity.END) or Gravity.BOTTOM
+        x = 0
+        y = bottomOffsetPx
+        layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    }
+
     private fun ensureEdgeTriggerAttached(highlightPreview: Boolean, isPlaying: Boolean) {
         val widthPx = dp(lastSettings.triggerWidthDp.toFloat()).roundToInt()
         val heightPx = dp(lastSettings.triggerHeightDp.coerceIn(72, 200).toFloat()).roundToInt()
         val bottomOffsetPx = dp(lastSettings.triggerBottomOffsetDp.toFloat()).roundToInt()
+        val edgeSide = lastSettings.edgeSide
 
         val existing = edgeTriggerView
         if (existing == null) {
-            val lp = WindowManager.LayoutParams(
-                widthPx,
-                heightPx,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.END or Gravity.BOTTOM
-                x = 0
-                y = bottomOffsetPx
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            }
+            val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide)
             val view = EdgeTriggerView(service) {
                 openPlayerOverlay()
             }
             view.updateStyle(
                 highlightPreview = highlightPreview,
                 showSubtleIndicator = lastSettings.showEdgeIndicator,
+                edgeSide = edgeSide,
                 indicatorAlpha = lastSettings.edgeIndicatorAlpha,
                 waveEnabled = lastSettings.edgeIndicatorWave,
                 isPlaying = isPlaying,
@@ -306,6 +335,7 @@ class OverlayWindowManager(
                 lastTriggerWidthPx = widthPx
                 lastTriggerHeightPx = heightPx
                 lastTriggerBottomOffsetPx = bottomOffsetPx
+                lastTriggerEdgeSide = edgeSide
                 clearError()
             }.onFailure { err ->
                 recordError("addEdgeTrigger", err)
@@ -314,6 +344,7 @@ class OverlayWindowManager(
             existing.updateStyle(
                 highlightPreview = highlightPreview,
                 showSubtleIndicator = lastSettings.showEdgeIndicator,
+                edgeSide = edgeSide,
                 indicatorAlpha = lastSettings.edgeIndicatorAlpha,
                 waveEnabled = lastSettings.edgeIndicatorWave,
                 isPlaying = isPlaying,
@@ -321,29 +352,16 @@ class OverlayWindowManager(
             )
             val geometryChanged = widthPx != lastTriggerWidthPx ||
                 heightPx != lastTriggerHeightPx ||
-                bottomOffsetPx != lastTriggerBottomOffsetPx
+                bottomOffsetPx != lastTriggerBottomOffsetPx ||
+                edgeSide != lastTriggerEdgeSide
             if (geometryChanged) {
-                val lp = WindowManager.LayoutParams(
-                    widthPx,
-                    heightPx,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.END or Gravity.BOTTOM
-                    x = 0
-                    y = bottomOffsetPx
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                }
+                val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide)
                 runCatching {
                     windowManager.updateViewLayout(existing, lp)
                     lastTriggerWidthPx = widthPx
                     lastTriggerHeightPx = heightPx
                     lastTriggerBottomOffsetPx = bottomOffsetPx
+                    lastTriggerEdgeSide = edgeSide
                     clearError()
                 }.onFailure { err ->
                     recordError("updateEdgeTrigger", err)
@@ -358,6 +376,7 @@ class OverlayWindowManager(
         lastTriggerWidthPx = -1
         lastTriggerHeightPx = -1
         lastTriggerBottomOffsetPx = -1
+        lastTriggerEdgeSide = null
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
@@ -369,7 +388,8 @@ class OverlayWindowManager(
             density = service.resources.displayMetrics.density,
             bottomInsetPx = bottomInset,
             scaleFactor = lastSettings.scaleFactor,
-            isLandscape = lastLandscape
+            isLandscape = lastLandscape,
+            edgeSide = lastSettings.edgeSide
         )
 
         val existing = sizePreviewView
@@ -408,10 +428,11 @@ class OverlayWindowManager(
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
-    private fun openPlayerOverlay(bypassKeyboardGuard: Boolean = false) {
+    private fun openPlayerOverlay(bypassGuards: Boolean = false) {
         if (playerDialog != null) return
         if (lastLandscape && !lastSettings.allowLandscape) return
-        if (!bypassKeyboardGuard && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
+        if (!bypassGuards && lastSettings.overlayPaused) return
+        if (!bypassGuards && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
         removeSizePreview()
         removeEdgeTrigger()
@@ -420,6 +441,7 @@ class OverlayWindowManager(
         _crossWindowBlurEnabled.value = liveBlurSupported
         val targetBlurPx = computeTargetBlurPx()
         val liveBlurActive = liveBlurSupported && targetBlurPx > 0
+        val edgeSide = lastSettings.edgeSide
 
         val (screenW, screenH, bottomInset) = computeScreenMetrics()
         val spec = PlayerOverlayGeometry.compute(
@@ -428,7 +450,8 @@ class OverlayWindowManager(
             density = service.resources.displayMetrics.density,
             bottomInsetPx = bottomInset,
             scaleFactor = lastSettings.scaleFactor,
-            isLandscape = lastLandscape
+            isLandscape = lastLandscape,
+            edgeSide = edgeSide
         )
 
         val cardW = spec.cardRect.width().roundToInt().coerceAtLeast(1)
@@ -438,13 +461,18 @@ class OverlayWindowManager(
 
         val themedContext = ContextThemeWrapper(service, R.style.Theme_OriginBlurLayer)
         val shownAtMs = SystemClock.uptimeMillis()
-        val dismissTravelPx = (screenW - baseX + dp(12f)).coerceAtLeast(cardW.toFloat())
+        val dismissTravelPx = if (edgeSide == EdgeSide.LEFT) {
+            (baseX + cardW + dp(12f)).coerceAtLeast(cardW.toFloat())
+        } else {
+            (screenW - baseX + dp(12f)).coerceAtLeast(cardW.toFloat())
+        }
 
         val overlay = PlayerOverlayView(
             context = themedContext,
+            edgeSide = edgeSide,
             dismissTravelPx = dismissTravelPx,
-            onDragChanged = { offsetX, windowAlpha ->
-                updatePlayerWindowDrag(offsetX, windowAlpha)
+            onDragChanged = { offsetOutward, windowAlpha ->
+                updatePlayerWindowDrag(offsetOutward, windowAlpha)
             },
             onDismissStarted = {
                 markPlayerWindowNonTouchable()
@@ -453,9 +481,12 @@ class OverlayWindowManager(
                 dismissPlayerOverlay()
             }
         )
+        val (session, sessionIndex, sessionCount) = activeSessionInfo()
         overlay.bindState(
             settings = lastSettings,
-            session = activeSession(),
+            session = session,
+            sessionIndex = sessionIndex,
+            sessionCount = sessionCount,
             liveBlurActive = liveBlurActive
         )
 
@@ -498,8 +529,6 @@ class OverlayWindowManager(
             )
             win.setGravity(Gravity.TOP or Gravity.START)
 
-            // Attach the card's rounded GradientDrawable as the window background so
-            // DecorView binds BackgroundBlurDrawable to the exact card outline & moves with it 1:1.
             win.setBackgroundDrawable(overlay.windowBackgroundDrawable)
             win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0)
 
@@ -511,11 +540,16 @@ class OverlayWindowManager(
                 alpha = 1f
                 dimAmount = 0f
                 format = PixelFormat.TRANSLUCENT
-                windowAnimations = R.style.OriginBlurWindowAnim
+                windowAnimations = if (edgeSide == EdgeSide.LEFT) {
+                    R.style.OriginBlurWindowAnimLeft
+                } else {
+                    R.style.OriginBlurWindowAnim
+                }
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
 
+            playerEdgeSide = edgeSide
             playerBaseX = baseX
             lastAppliedDragX = baseX
             lastAppliedDragAlpha = 1f
@@ -540,9 +574,14 @@ class OverlayWindowManager(
         }
     }
 
-    private fun updatePlayerWindowDrag(offsetX: Float, windowAlpha: Float) {
+    private fun updatePlayerWindowDrag(offsetOutwardPx: Float, windowAlpha: Float) {
         val win = playerDialog?.window ?: return
-        val newX = playerBaseX + offsetX.roundToInt().coerceAtLeast(0)
+        val clampedOutward = offsetOutwardPx.roundToInt().coerceAtLeast(0)
+        val newX = if (playerEdgeSide == EdgeSide.LEFT) {
+            playerBaseX - clampedOutward
+        } else {
+            playerBaseX + clampedOutward
+        }
         val newAlpha = windowAlpha.coerceIn(0f, 1f)
         val forceZeroAlpha = newAlpha == 0f && lastAppliedDragAlpha != 0f
         if (!forceZeroAlpha && newX == lastAppliedDragX && abs(newAlpha - lastAppliedDragAlpha) < 0.005f) return

@@ -8,6 +8,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class EdgeSide {
+    RIGHT,
+    LEFT
+}
+
 data class PlayerSettings(
     val colorSourceMode: ColorSourceMode = ColorSourceMode.ALBUM_ART,
     val customAccentArgb: Int = 0xFFF9B4C7.toInt(),
@@ -15,13 +20,16 @@ data class PlayerSettings(
     val blurRadiusDp: Int = 22,
     val scaleFactor: Float = 1.0f,
     val allowLandscape: Boolean = false,
+    val edgeSide: EdgeSide = EdgeSide.RIGHT,
     val triggerWidthDp: Int = 22,
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
     val showEdgeIndicator: Boolean = false,
     val edgeIndicatorAlpha: Float = 0.54f,
     val edgeIndicatorWave: Boolean = false,
-    val hideOnKeyboard: Boolean = true
+    val autoHideSeconds: Int = 0,
+    val hideOnKeyboard: Boolean = true,
+    val overlayPaused: Boolean = false
 ) {
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
         accentArgb = customAccentArgb,
@@ -50,13 +58,16 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
+                .putString(KEY_EDGE_SIDE, next.edgeSide.name)
                 .putInt(KEY_TRIGGER_WIDTH, next.triggerWidthDp)
                 .putInt(KEY_TRIGGER_HEIGHT, next.triggerHeightDp)
                 .putInt(KEY_TRIGGER_OFFSET, next.triggerBottomOffsetDp)
                 .putBoolean(KEY_SHOW_EDGE_INDICATOR, next.showEdgeIndicator)
                 .putFloat(KEY_EDGE_INDICATOR_ALPHA, next.edgeIndicatorAlpha.coerceIn(0.15f, 1.0f))
                 .putBoolean(KEY_EDGE_INDICATOR_WAVE, next.edgeIndicatorWave)
+                .putInt(KEY_AUTO_HIDE_SECONDS, next.autoHideSeconds.coerceIn(0, 30))
                 .putBoolean(KEY_HIDE_ON_KEYBOARD, next.hideOnKeyboard)
+                .putBoolean(KEY_OVERLAY_PAUSED, next.overlayPaused)
                 .apply()
             next
         }
@@ -71,17 +82,20 @@ class PlayerPrefs(context: Context) {
         private const val KEY_BLUR_RADIUS_DP = "blur_radius_dp"
         private const val KEY_SCALE_FACTOR = "scale_factor"
         private const val KEY_ALLOW_LANDSCAPE = "allow_landscape"
+        private const val KEY_EDGE_SIDE = "edge_side"
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
         private const val KEY_SHOW_EDGE_INDICATOR = "show_edge_indicator"
         private const val KEY_EDGE_INDICATOR_ALPHA = "edge_indicator_alpha"
         private const val KEY_EDGE_INDICATOR_WAVE = "edge_indicator_wave"
+        private const val KEY_AUTO_HIDE_SECONDS = "auto_hide_seconds"
         private const val KEY_HIDE_ON_KEYBOARD = "hide_on_keyboard"
+        private const val KEY_OVERLAY_PAUSED = "overlay_paused"
 
         private val LOCK = Any()
 
-        // Single process-wide MutableStateFlow shared by MainActivity and EdgeAccessibilityService.
+        // Single process-wide MutableStateFlow shared by MainActivity, EdgeAccessibilityService & TileService.
         // Avoids SharedPreferences WeakHashMap listener GC under R8 dead-field elimination.
         private var sharedStateFlow: MutableStateFlow<PlayerSettings>? = null
 
@@ -100,6 +114,9 @@ class PlayerPrefs(context: Context) {
             val modeName = prefs.getString(KEY_COLOR_MODE, ColorSourceMode.ALBUM_ART.name)
             val mode = runCatching { ColorSourceMode.valueOf(modeName ?: "") }
                 .getOrDefault(ColorSourceMode.ALBUM_ART)
+            val edgeName = prefs.getString(KEY_EDGE_SIDE, EdgeSide.RIGHT.name)
+            val edgeSide = runCatching { EdgeSide.valueOf(edgeName ?: "") }
+                .getOrDefault(EdgeSide.RIGHT)
             return PlayerSettings(
                 colorSourceMode = mode,
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
@@ -107,13 +124,16 @@ class PlayerPrefs(context: Context) {
                 blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
                 scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),
+                edgeSide = edgeSide,
                 triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 22).coerceIn(12, 40),
                 triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140).coerceIn(72, 200),
                 triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320),
                 showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false),
                 edgeIndicatorAlpha = prefs.getFloat(KEY_EDGE_INDICATOR_ALPHA, 0.54f).coerceIn(0.15f, 1.0f),
                 edgeIndicatorWave = prefs.getBoolean(KEY_EDGE_INDICATOR_WAVE, false),
-                hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true)
+                autoHideSeconds = prefs.getInt(KEY_AUTO_HIDE_SECONDS, 0).coerceIn(0, 30),
+                hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true),
+                overlayPaused = prefs.getBoolean(KEY_OVERLAY_PAUSED, false)
             )
         }
     }

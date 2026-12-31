@@ -1,8 +1,10 @@
 package com.bgbxxx.originplayer.media
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.Rating
@@ -15,6 +17,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.bgbxxx.originplayer.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,6 +165,7 @@ class MediaHubService : NotificationListenerService() {
     }
 
     private fun publishSnapshots() {
+        val untitled = getString(R.string.media_untitled)
         val snapshots = trackedControllers.values.map { controller ->
             val meta = controller.metadata
             val state = controller.playbackState
@@ -173,7 +177,7 @@ class MediaHubService : NotificationListenerService() {
             val label = resolveAppLabel(pkg)
             val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
                 ?.takeIf { it.isNotBlank() }
-                ?: "Без названия"
+                ?: untitled
             val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: label
@@ -316,10 +320,6 @@ class MediaHubService : NotificationListenerService() {
         }
     }
 
-    /**
-     * Safely checks boolean extras without letting foreign Parcelables (e.g. Media3 CommandButton
-     * extras) crash unparcelling with BadParcelableException.
-     */
     private fun readLikedFromExtrasSafe(extras: Bundle?): Boolean? {
         if (extras == null) return null
         return runCatching {
@@ -349,14 +349,11 @@ class MediaHubService : NotificationListenerService() {
         val candidates = resolveLikeCandidates(controller)
         if (!candidates.available) return false
 
-        // 1. Prefer the active media notification's PendingIntent (works for Media3 apps like Lane
-        //    whose MediaSessionLegacyStub rejects external sendCustomAction calls).
         candidates.notificationAction?.actionIntent?.let { pi ->
             val sent = runCatching { pi.send() }.isSuccess
             if (sent) return true
         }
 
-        // 2. Fallback: PlaybackState.CustomAction (pass raw extras without re-parcelling foreign Parcelables).
         candidates.customAction?.let { custom ->
             val sent = runCatching {
                 controller.transportControls.sendCustomAction(custom, custom.extras)
@@ -364,7 +361,6 @@ class MediaHubService : NotificationListenerService() {
             if (sent) return true
         }
 
-        // 3. Fallback: standard MediaSession Rating API.
         candidates.ratingType?.let { type ->
             val nextRating = when (type) {
                 Rating.RATING_THUMB_UP_DOWN -> Rating.newThumbRating(!candidates.isLiked)
@@ -488,6 +484,32 @@ class MediaHubService : NotificationListenerService() {
             val svc = instanceRef?.get() ?: return false
             val controller = svc.activeController(packageName) ?: return false
             return svc.performLike(controller)
+        }
+
+        fun openPlayerApp(context: Context, packageName: String? = null): Boolean {
+            val controller = instanceRef?.get()?.activeController(packageName)
+            val sessionPi = controller?.sessionActivity
+            if (sessionPi != null) {
+                val openedViaSession = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val opts = ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                            )
+                            .toBundle()
+                        sessionPi.send(context, 0, null, null, null, null, opts)
+                    } else {
+                        sessionPi.send()
+                    }
+                }.isSuccess
+                if (openedViaSession) return true
+            }
+
+            val pkg = packageName ?: controller?.packageName ?: _selectedPackage.value ?: return false
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            } ?: return false
+            return runCatching { context.startActivity(launchIntent) }.isSuccess
         }
     }
 }

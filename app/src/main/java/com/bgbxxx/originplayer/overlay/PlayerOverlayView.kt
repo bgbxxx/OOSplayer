@@ -2,9 +2,11 @@ package com.bgbxxx.originplayer.overlay
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -26,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.EdgeSide
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
@@ -45,15 +48,19 @@ import kotlin.math.sqrt
  */
 class PlayerOverlayView(
     context: Context,
+    private val edgeSide: EdgeSide,
     private val dismissTravelPx: Float,
-    private val onDragChanged: (offsetX: Float, windowAlpha: Float) -> Unit,
+    private val onDragChanged: (offsetOutwardPx: Float, windowAlpha: Float) -> Unit,
     private val onDismissStarted: () -> Unit,
     private val onDismissFinished: () -> Unit
 ) : FrameLayout(context) {
 
+    private val outwardSign: Float = if (edgeSide == EdgeSide.LEFT) -1f else 1f
+
     private val cardContainer = LinearLayout(context)
 
     private val artContainer = FrameLayout(context)
+    private val artPreviousView = ImageView(context)
     private val artView = ImageView(context)
     private val artPlaceholderIcon = ImageView(context)
     private val titleView = TextView(context)
@@ -85,11 +92,15 @@ class PlayerOverlayView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var snapBackAnimator: ValueAnimator? = null
     private var dismissAnimator: ValueAnimator? = null
+    private var cardBgColorAnimator: ValueAnimator? = null
     private var dismissCancelledByDetach: Boolean = false
 
     private var currentSettings: PlayerSettings = PlayerSettings()
     private var currentSession: MediaSessionSnapshot? = null
     private var currentPalette: PlayerPalette? = null
+    private var currentSurfaceColorArgb: Int? = null
+    private var lastDisplayedArtIdentity: Long = 0L
+    private var lastDisplayedArtBitmap: Bitmap? = null
     private var liveBlurActive: Boolean = true
     private var layoutInitialized: Boolean = false
     private var isDismissing: Boolean = false
@@ -106,9 +117,15 @@ class PlayerOverlayView(
         }
     }
 
+    private val autoHideRunnable = Runnable {
+        if (isAttachedToWindow && !isDismissing && !draggingCard) {
+            animateDismiss(0f)
+        }
+    }
+
     private var dragStartRawX = 0f
     private var dragStartRawY = 0f
-    private var currentDragOffsetX = 0f
+    private var currentDragOffsetOutward = 0f
     private var currentWindowAlpha = 1f
     private var draggingCard = false
 
@@ -147,20 +164,41 @@ class PlayerOverlayView(
         super.onAttachedToWindow()
         mainHandler.removeCallbacks(positionTicker)
         mainHandler.postDelayed(positionTicker, 450L)
+        rescheduleAutoHide()
     }
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(positionTicker)
         mainHandler.removeCallbacks(optimisticLikeRevertRunnable)
+        mainHandler.removeCallbacks(autoHideRunnable)
         optimisticLikeTarget = null
         optimisticLikeTrackKey = null
         snapBackAnimator?.cancel()
         snapBackAnimator = null
+        cardBgColorAnimator?.cancel()
+        cardBgColorAnimator = null
+        artView.animate().cancel()
         dismissCancelledByDetach = true
         dismissAnimator?.cancel()
         dismissAnimator = null
         resetRawVelocity()
         super.onDetachedFromWindow()
+    }
+
+    private fun rescheduleAutoHide() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+        val sec = currentSettings.autoHideSeconds
+        if (sec > 0 && isAttachedToWindow && !isDismissing) {
+            mainHandler.postDelayed(autoHideRunnable, sec * 1000L)
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> mainHandler.removeCallbacks(autoHideRunnable)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rescheduleAutoHide()
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun resetRawVelocity() {
@@ -218,7 +256,7 @@ class PlayerOverlayView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 snapBackAnimator?.cancel()
-                dragStartRawX = event.rawX - currentDragOffsetX
+                dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
                 dragStartRawY = event.rawY
                 draggingCard = false
                 resetRawVelocity()
@@ -227,9 +265,9 @@ class PlayerOverlayView(
             }
             MotionEvent.ACTION_MOVE -> {
                 recordRawVelocitySample(event.rawX, event.eventTime)
-                val dx = event.rawX - dragStartRawX
+                val outwardDx = (event.rawX - dragStartRawX) * outwardSign
                 val dy = abs(event.rawY - dragStartRawY)
-                if (dx > touchSlopPx && dx > dy * 0.85f) {
+                if (outwardDx > touchSlopPx && outwardDx > dy * 0.85f) {
                     buttonGroup.clearPressedButton()
                     draggingCard = true
                     return true
@@ -254,7 +292,7 @@ class PlayerOverlayView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 snapBackAnimator?.cancel()
-                dragStartRawX = event.rawX - currentDragOffsetX
+                dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
                 dragStartRawY = event.rawY
                 draggingCard = false
                 resetRawVelocity()
@@ -263,35 +301,35 @@ class PlayerOverlayView(
             }
             MotionEvent.ACTION_MOVE -> {
                 recordRawVelocitySample(event.rawX, event.eventTime)
-                val dx = event.rawX - dragStartRawX
+                val outwardDx = (event.rawX - dragStartRawX) * outwardSign
                 val dy = abs(event.rawY - dragStartRawY)
-                if (!draggingCard && dx > touchSlopPx && dx > dy * 0.85f) {
+                if (!draggingCard && outwardDx > touchSlopPx && outwardDx > dy * 0.85f) {
                     buttonGroup.clearPressedButton()
                     draggingCard = true
                 }
                 if (draggingCard) {
                     val travel = resolveDismissTravelPx()
-                    val tx = dx.coerceIn(0f, travel)
+                    val tx = outwardDx.coerceIn(0f, travel)
                     val dragFrac = (tx / travel).coerceIn(0f, 1f)
-                    currentDragOffsetX = tx
+                    currentDragOffsetOutward = tx
                     currentWindowAlpha = (1f - dragFrac * dragFrac * 0.75f).coerceIn(0.25f, 1f)
-                    onDragChanged(currentDragOffsetX, currentWindowAlpha)
+                    onDragChanged(currentDragOffsetOutward, currentWindowAlpha)
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 recordRawVelocitySample(event.rawX, event.eventTime)
-                val vx = computeRawVelocityPxPerSec(event.eventTime)
+                val outwardVx = computeRawVelocityPxPerSec(event.eventTime) * outwardSign
                 resetRawVelocity()
 
                 if (draggingCard) {
                     draggingCard = false
-                    val tx = currentDragOffsetX
+                    val tx = currentDragOffsetOutward
                     val shouldDismiss = tx > width * 0.16f ||
                         tx > dismissMinDragPx ||
-                        (vx > dismissVelocityPxPerSec && tx > dp(10f))
+                        (outwardVx > dismissVelocityPxPerSec && tx > dp(10f))
                     if (shouldDismiss) {
-                        animateDismiss(vx.coerceAtLeast(0f))
+                        animateDismiss(outwardVx.coerceAtLeast(0f))
                     } else {
                         animateSnapBack()
                     }
@@ -312,9 +350,7 @@ class PlayerOverlayView(
 
     /**
      * Single continuous velocity-matched exit maneuver for ALL close paths
-     * (fast flick, slow drag release, tap/swipe outside).
-     * Drives the exact same unified Dialog window (lp.x + lp.alpha) all the way off-screen
-     * without any XML exit-animation handoff hitch.
+     * (fast flick, slow drag release, tap/swipe outside, auto-hide, opening player app).
      */
     fun animateDismiss(initialVelocityPxPerSec: Float = 0f) {
         if (isDismissing) return
@@ -324,15 +360,16 @@ class PlayerOverlayView(
         snapBackAnimator?.cancel()
         snapBackAnimator = null
         mainHandler.removeCallbacks(positionTicker)
+        mainHandler.removeCallbacks(autoHideRunnable)
         onDismissStarted()
 
         val targetX = resolveDismissTravelPx()
-        val startX = currentDragOffsetX.coerceIn(0f, targetX)
+        val startX = currentDragOffsetOutward.coerceIn(0f, targetX)
         val startAlpha = currentWindowAlpha.coerceIn(0f, 1f)
         val dist = (targetX - startX).coerceAtLeast(0f)
 
         if (dist <= dp(2f) || startAlpha <= 0.02f) {
-            currentDragOffsetX = targetX
+            currentDragOffsetOutward = targetX
             currentWindowAlpha = 0f
             onDragChanged(targetX, 0f)
             onDismissFinished()
@@ -343,7 +380,6 @@ class PlayerOverlayView(
         val baseDurationSec = (0.185f * sqrt((dist / targetX).coerceIn(0.05f, 1f)))
             .coerceIn(0.11f, 0.19f)
         val durationSec = if (v0 > 1f) {
-            // Keep final velocity >= ~0.43*v0 so fast flicks glide cleanly off-screen without braking or overshoot.
             val velDurationSec = (1.35f * dist) / v0
             min(baseDurationSec, velDurationSec).coerceAtLeast(0.032f)
         } else {
@@ -362,7 +398,7 @@ class PlayerOverlayView(
                 val t = u * durationSec
                 val x = (startX + v0 * t + 0.5f * accel * t * t).coerceIn(startX, targetX)
                 val alpha = (startAlpha * (1f - u * u)).coerceIn(0f, 1f)
-                currentDragOffsetX = x
+                currentDragOffsetOutward = x
                 currentWindowAlpha = alpha
                 onDragChanged(x, alpha)
             }
@@ -370,7 +406,7 @@ class PlayerOverlayView(
                 override fun onAnimationEnd(animation: Animator) {
                     dismissAnimator = null
                     if (!dismissCancelledByDetach) {
-                        currentDragOffsetX = targetX
+                        currentDragOffsetOutward = targetX
                         currentWindowAlpha = 0f
                         onDragChanged(targetX, 0f)
                         onDismissFinished()
@@ -383,10 +419,10 @@ class PlayerOverlayView(
 
     private fun animateSnapBack() {
         snapBackAnimator?.cancel()
-        val startTx = currentDragOffsetX
+        val startTx = currentDragOffsetOutward
         val startAlpha = currentWindowAlpha
         if (startTx <= 0.5f && startAlpha >= 0.99f) {
-            currentDragOffsetX = 0f
+            currentDragOffsetOutward = 0f
             currentWindowAlpha = 1f
             onDragChanged(0f, 1f)
             return
@@ -396,16 +432,23 @@ class PlayerOverlayView(
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
-                currentDragOffsetX = startTx * f
+                currentDragOffsetOutward = startTx * f
                 currentWindowAlpha = 1f - (1f - startAlpha) * f
-                onDragChanged(currentDragOffsetX, currentWindowAlpha)
+                onDragChanged(currentDragOffsetOutward, currentWindowAlpha)
             }
             start()
         }
     }
 
+    private fun openActivePlayerApp() {
+        val session = currentSession ?: return
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (MediaHubService.openPlayerApp(context, session.packageName)) {
+            animateDismiss(0f)
+        }
+    }
+
     private fun buildCardHierarchy() {
-        // Window background handles the rounded blur + dark fill + neutral stroke.
         cardContainer.orientation = LinearLayout.VERTICAL
         cardContainer.background = null
         cardContainer.clipToPadding = false
@@ -418,6 +461,16 @@ class PlayerOverlayView(
         }
 
         artContainer.clipToOutline = true
+        artContainer.isClickable = true
+        artContainer.setOnClickListener { openActivePlayerApp() }
+
+        artPreviousView.scaleType = ImageView.ScaleType.CENTER_CROP
+        artPreviousView.visibility = View.GONE
+        artContainer.addView(
+            artPreviousView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+
         artView.scaleType = ImageView.ScaleType.CENTER_CROP
         artContainer.addView(
             artView,
@@ -455,15 +508,29 @@ class PlayerOverlayView(
         )
 
         titleView.apply {
+            isSingleLine = true
             maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isHorizontallyScrolling = true
+            isSelected = true
+            isFocusable = false
+            isFocusableInTouchMode = false
             typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener { openActivePlayerApp() }
         }
         metaCol.addView(titleView)
 
         artistView.apply {
+            isSingleLine = true
             maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isHorizontallyScrolling = true
+            isSelected = true
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setOnClickListener { openActivePlayerApp() }
         }
         metaCol.addView(artistView)
 
@@ -539,12 +606,15 @@ class PlayerOverlayView(
     fun bindState(
         settings: PlayerSettings,
         session: MediaSessionSnapshot?,
+        sessionIndex: Int = 1,
+        sessionCount: Int = 1,
         liveBlurActive: Boolean = true
     ) {
         val layoutDirty = !layoutInitialized ||
             currentSettings.scaleFactor != settings.scaleFactor ||
             (currentSession?.isPlaying != session?.isPlaying) ||
             (currentSession?.hasLikeAction != session?.hasLikeAction)
+        val autoHideChanged = currentSettings.autoHideSeconds != settings.autoHideSeconds
 
         currentSettings = settings
         currentSession = session
@@ -558,25 +628,108 @@ class PlayerOverlayView(
             custom = settings.toCustomColorConfig()
         )
         currentPalette = palette
-        applyPalette(palette, session, settings)
+        applyPalette(palette, session, sessionIndex, sessionCount, settings)
         if (layoutDirty) {
             applyLayoutMetrics()
+        }
+        if (autoHideChanged) {
+            rescheduleAutoHide()
+        }
+    }
+
+    private fun updateCardBackgroundColor(targetColor: Int) {
+        val prevColor = currentSurfaceColorArgb
+        if (prevColor == null) {
+            currentSurfaceColorArgb = targetColor
+            cardBg.setColor(targetColor)
+            cardBg.invalidateSelf()
+            return
+        }
+        if (prevColor == targetColor) return
+        cardBgColorAnimator?.cancel()
+        cardBgColorAnimator = ValueAnimator.ofObject(ArgbEvaluator(), prevColor, targetColor).apply {
+            duration = 220L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val c = anim.animatedValue as Int
+                currentSurfaceColorArgb = c
+                cardBg.setColor(c)
+                cardBg.invalidateSelf()
+            }
+            start()
+        }
+    }
+
+    private fun updateAlbumArt(bitmap: Bitmap?) {
+        val nextIdentity = if (bitmap != null && !bitmap.isRecycled) {
+            (System.identityHashCode(bitmap).toLong() shl 32) xor bitmap.generationId.toLong()
+        } else {
+            0L
+        }
+        if (nextIdentity == lastDisplayedArtIdentity &&
+            ((bitmap != null && artView.visibility == View.VISIBLE) ||
+                (bitmap == null && artPlaceholderIcon.visibility == View.VISIBLE))
+        ) {
+            return
+        }
+
+        val prevBitmap = lastDisplayedArtBitmap
+        val animateCrossfade = layoutInitialized && isAttachedToWindow &&
+            prevBitmap != null && !prevBitmap.isRecycled && bitmap != null && !bitmap.isRecycled
+
+        lastDisplayedArtIdentity = nextIdentity
+        lastDisplayedArtBitmap = bitmap
+        artView.animate().cancel()
+
+        if (bitmap != null && !bitmap.isRecycled) {
+            if (animateCrossfade) {
+                artPreviousView.setImageBitmap(prevBitmap)
+                artPreviousView.visibility = View.VISIBLE
+                artView.setImageBitmap(bitmap)
+                artView.alpha = 0f
+                artView.visibility = View.VISIBLE
+                artPlaceholderIcon.visibility = View.GONE
+                artView.animate()
+                    .alpha(1f)
+                    .setDuration(240L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .withEndAction {
+                        artPreviousView.setImageDrawable(null)
+                        artPreviousView.visibility = View.GONE
+                    }
+                    .start()
+            } else {
+                artPreviousView.setImageDrawable(null)
+                artPreviousView.visibility = View.GONE
+                artView.alpha = 1f
+                artView.setImageBitmap(bitmap)
+                artView.visibility = View.VISIBLE
+                artPlaceholderIcon.visibility = View.GONE
+            }
+        } else {
+            artPreviousView.setImageDrawable(null)
+            artPreviousView.visibility = View.GONE
+            artView.alpha = 1f
+            artView.setImageDrawable(null)
+            artView.visibility = View.GONE
+            artPlaceholderIcon.visibility = View.VISIBLE
         }
     }
 
     private fun applyPalette(
         palette: PlayerPalette,
         session: MediaSessionSnapshot?,
+        sessionIndex: Int,
+        sessionCount: Int,
         settings: PlayerSettings
     ) {
         val scale = settings.scaleFactor.coerceIn(0.75f, 1.25f)
 
-        // Translucent dark MD3E fill + neutral translucent white border (never tinted by theme)
         val surfaceAlpha = if (liveBlurActive) 196 else 234
-        cardBg.setColor(ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, surfaceAlpha))
+        val targetSurface = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, surfaceAlpha)
         cardBg.cornerRadius = dp(28f * scale)
         cardBg.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 72))
-        cardBg.invalidateSelf()
+        updateCardBackgroundColor(targetSurface)
 
         sourcePillBg.setColor(palette.surfacePillArgb)
         sourcePillBg.cornerRadius = dp(12f * scale)
@@ -610,28 +763,29 @@ class PlayerOverlayView(
         )
 
         if (session != null) {
-            sourcePill.text = session.appLabel
-            titleView.text = session.title
-            artistView.text = session.artist
-            likeBtn.visibility = if (session.hasLikeAction) View.VISIBLE else View.GONE
-
-            if (session.albumArt != null) {
-                artView.setImageBitmap(session.albumArt)
-                artView.visibility = View.VISIBLE
-                artPlaceholderIcon.visibility = View.GONE
+            sourcePill.text = if (sessionCount > 1) {
+                "${session.appLabel} · $sessionIndex/$sessionCount"
             } else {
-                artView.setImageDrawable(null)
-                artView.visibility = View.GONE
-                artPlaceholderIcon.visibility = View.VISIBLE
+                session.appLabel
             }
+            if (titleView.text != session.title) {
+                titleView.text = session.title
+                titleView.isSelected = true
+            }
+            if (artistView.text != session.artist) {
+                artistView.text = session.artist
+                artistView.isSelected = true
+            }
+            likeBtn.visibility = if (session.hasLikeAction) View.VISIBLE else View.GONE
+            updateAlbumArt(session.albumArt)
         } else {
-            sourcePill.text = "OriginPlayer"
-            titleView.text = "Нет активного плеера"
-            artistView.text = "Включи музыку в любом приложении"
+            sourcePill.text = context.getString(R.string.app_name)
+            val emptyTitle = context.getString(R.string.overlay_no_player_title)
+            val emptyArtist = context.getString(R.string.overlay_no_player_artist)
+            if (titleView.text != emptyTitle) titleView.text = emptyTitle
+            if (artistView.text != emptyArtist) artistView.text = emptyArtist
             likeBtn.visibility = View.GONE
-            artView.setImageDrawable(null)
-            artView.visibility = View.GONE
-            artPlaceholderIcon.visibility = View.VISIBLE
+            updateAlbumArt(null)
         }
 
         refreshPlaybackProgress()
