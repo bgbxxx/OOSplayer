@@ -332,6 +332,12 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onShowEdgeIndicatorToggle = { enabled ->
                             prefs.update { it.copy(showEdgeIndicator = enabled) }
                         },
+                        onEdgeIndicatorAlphaChange = { alpha ->
+                            prefs.update { it.copy(edgeIndicatorAlpha = alpha) }
+                        },
+                        onEdgeIndicatorWaveToggle = { enabled ->
+                            prefs.update { it.copy(edgeIndicatorWave = enabled) }
+                        },
                         onHideOnKeyboardToggle = { enabled ->
                             prefs.update { it.copy(hideOnKeyboard = enabled) }
                         },
@@ -796,6 +802,8 @@ private fun LayoutSettingsCard(
     onBlurRadiusChange: (Int) -> Unit,
     onLandscapeToggle: (Boolean) -> Unit,
     onShowEdgeIndicatorToggle: (Boolean) -> Unit,
+    onEdgeIndicatorAlphaChange: (Float) -> Unit,
+    onEdgeIndicatorWaveToggle: (Boolean) -> Unit,
     onHideOnKeyboardToggle: (Boolean) -> Unit,
     onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
@@ -992,6 +1000,43 @@ private fun LayoutSettingsCard(
                         checkedTrackColor = accent
                     )
                 )
+            }
+
+            if (settings.showEdgeIndicator) {
+                Column {
+                    Text(
+                        text = "Яркость индикатора: ${(settings.edgeIndicatorAlpha * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = settings.edgeIndicatorAlpha,
+                        onValueChange = { onEdgeIndicatorAlphaChange((it * 20f).roundToInt() / 20f) },
+                        valueRange = 0.15f..1.0f,
+                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("MD3E-волна при воспроизведении", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Плавная вертикальная волна пока играет музыка (пауза при выключенном экране)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.edgeIndicatorWave,
+                        onCheckedChange = onEdgeIndicatorWaveToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = onAccent,
+                            checkedTrackColor = accent
+                        )
+                    )
+                }
             }
 
             Row(

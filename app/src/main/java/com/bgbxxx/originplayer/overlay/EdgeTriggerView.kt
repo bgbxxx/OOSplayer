@@ -1,17 +1,25 @@
 package com.bgbxxx.originplayer.overlay
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import androidx.core.graphics.ColorUtils
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class EdgeTriggerView(
     context: Context,
@@ -21,7 +29,7 @@ class EdgeTriggerView(
     private val exclusionRect = Rect()
     private val zonePath = Path()
     private val drawRect = RectF()
-    private val pillRect = RectF()
+    private val wavePath = Path()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -33,7 +41,10 @@ class EdgeTriggerView(
         color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 210)
     }
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+        style = Paint.Style.STROKE
+        strokeWidth = dp(3.2f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
         color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 138)
     }
     private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -47,9 +58,27 @@ class EdgeTriggerView(
     private val cornerRadii = FloatArray(8)
     private val swipeThresholdPx = dp(24f)
     private val maxExclusionHeightPx = dp(200f).toInt()
+    private val maxWaveAmpPx = dp(1.9f)
+    private val waveLengthPx = dp(18f)
+    private val waveStepPx = dp(2.5f).coerceAtLeast(2f)
+    private val restingRightInsetPx = dp(3.6f)
+
+    private var pillTopPx = 0f
+    private var pillBottomPx = 0f
 
     private var previewHighlighted: Boolean = false
     private var subtleIndicator: Boolean = false
+    private var indicatorAlpha: Float = 0.54f
+    private var waveEnabled: Boolean = false
+    private var isPlaying: Boolean = false
+    private var screenInteractive: Boolean = true
+    private var windowVisible: Boolean = true
+
+    private var phaseRad: Float = 0f
+    private var ampFactor: Float = 0f
+    private var lastWaveDrawMs: Long = 0L
+    private var waveAnimator: ValueAnimator? = null
+    private var ampAnimator: ValueAnimator? = null
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -67,13 +96,102 @@ class EdgeTriggerView(
 
     fun updateStyle(
         highlightPreview: Boolean,
-        showSubtleIndicator: Boolean
+        showSubtleIndicator: Boolean,
+        indicatorAlpha: Float = 0.54f,
+        waveEnabled: Boolean = false,
+        isPlaying: Boolean = false,
+        screenInteractive: Boolean = true
     ) {
-        val changed = previewHighlighted != highlightPreview ||
+        val clampedAlpha = indicatorAlpha.coerceIn(0.15f, 1.0f)
+        val alphaChanged = abs(this.indicatorAlpha - clampedAlpha) > 0.004f
+        val visualChanged = previewHighlighted != highlightPreview ||
+            subtleIndicator != showSubtleIndicator ||
+            alphaChanged
+        val animChanged = this.waveEnabled != waveEnabled ||
+            this.isPlaying != isPlaying ||
+            this.screenInteractive != screenInteractive ||
+            previewHighlighted != highlightPreview ||
             subtleIndicator != showSubtleIndicator
+
         previewHighlighted = highlightPreview
         subtleIndicator = showSubtleIndicator
-        if (changed) {
+        this.indicatorAlpha = clampedAlpha
+        this.waveEnabled = waveEnabled
+        this.isPlaying = isPlaying
+        this.screenInteractive = screenInteractive
+
+        val alphaByte = (clampedAlpha * 255f).roundToInt().coerceIn(38, 255)
+        indicatorPaint.color = ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), alphaByte)
+
+        if (animChanged) {
+            updateWaveAnimation()
+        }
+        if (visualChanged) {
+            invalidate()
+        }
+    }
+
+    private fun shouldAnimateWave(): Boolean =
+        isAttachedToWindow &&
+            windowVisible &&
+            screenInteractive &&
+            !previewHighlighted &&
+            subtleIndicator &&
+            waveEnabled &&
+            isPlaying
+
+    private fun updateWaveAnimation() {
+        val active = shouldAnimateWave()
+        if (!screenInteractive || !isAttachedToWindow || !windowVisible || !subtleIndicator || !waveEnabled || previewHighlighted) {
+            // Stop all animators immediately when screen is off, hidden, or feature disabled (0% CPU/LTPO impact).
+            ampAnimator?.cancel()
+            ampAnimator = null
+            waveAnimator?.cancel()
+            waveAnimator = null
+            if (!active && ampFactor != 0f) {
+                ampFactor = 0f
+                invalidate()
+            }
+            return
+        }
+
+        val targetAmp = if (active) 1f else 0f
+        if (abs(ampFactor - targetAmp) > 0.01f) {
+            ampAnimator?.cancel()
+            ampAnimator = ValueAnimator.ofFloat(ampFactor, targetAmp).apply {
+                duration = 280L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    ampFactor = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        } else {
+            ampFactor = targetAmp
+        }
+
+        if (active) {
+            if (waveAnimator == null) {
+                lastWaveDrawMs = 0L
+                waveAnimator = ValueAnimator.ofFloat(phaseRad, phaseRad + (PI * 2.0).toFloat()).apply {
+                    duration = 1600L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener { anim ->
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastWaveDrawMs >= WAVE_FRAME_INTERVAL_MS) {
+                            lastWaveDrawMs = now
+                            phaseRad = (anim.animatedValue as Float) % (PI * 2.0).toFloat()
+                            invalidate()
+                        }
+                    }
+                    start()
+                }
+            }
+        } else {
+            waveAnimator?.cancel()
+            waveAnimator = null
             invalidate()
         }
     }
@@ -81,6 +199,21 @@ class EdgeTriggerView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         post { applySystemGestureExclusion() }
+        updateWaveAnimation()
+    }
+
+    override fun onDetachedFromWindow() {
+        ampAnimator?.cancel()
+        ampAnimator = null
+        waveAnimator?.cancel()
+        waveAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == View.VISIBLE)
+        updateWaveAnimation()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -109,11 +242,9 @@ class EdgeTriggerView(
         drawRect.set(inset, inset, w.toFloat(), h.toFloat() - inset)
         zonePath.addRoundRect(drawRect, cornerRadii, Path.Direction.CW)
 
-        val pillW = dp(3.5f)
         val pillH = (h * 0.48f).coerceIn(dp(24f), dp(64f))
-        val pillRight = w - dp(2f)
-        val pillTop = (h - pillH) / 2f
-        pillRect.set(pillRight - pillW, pillTop, pillRight, pillTop + pillH)
+        pillTopPx = (h - pillH) / 2f
+        pillBottomPx = pillTopPx + pillH
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -131,10 +262,46 @@ class EdgeTriggerView(
                 canvas.drawLine(cx - arm * 0.5f, cy, cx + arm * 0.5f, cy + arm, chevronPaint)
             }
             subtleIndicator -> {
-                val r = pillRect.width() / 2f
-                canvas.drawRoundRect(pillRect, r, r, indicatorPaint)
+                drawSubtleIndicator(canvas)
             }
         }
+    }
+
+    private fun drawSubtleIndicator(canvas: Canvas) {
+        val len = pillBottomPx - pillTopPx
+        if (len <= 1f) return
+
+        val halfStroke = indicatorPaint.strokeWidth / 2f
+        val maxFitAmp = ((width - restingRightInsetPx - halfStroke - dp(1f)) / 2f)
+            .coerceIn(0f, maxWaveAmpPx)
+        val amp = maxFitAmp * ampFactor
+        val centerX = (width - restingRightInsetPx - amp)
+            .coerceAtLeast(halfStroke + amp + dp(0.8f))
+
+        if (amp < 0.12f) {
+            canvas.drawLine(centerX, pillTopPx, centerX, pillBottomPx, indicatorPaint)
+            return
+        }
+
+        wavePath.reset()
+        val twoPiOverLambda = (PI * 2.0 / waveLengthPx).toFloat()
+        var y = pillTopPx
+        var first = true
+        while (y < pillBottomPx) {
+            val u = ((y - pillTopPx) / len).coerceIn(0f, 1f)
+            val edge = (min(u, 1f - u) / 0.18f).coerceIn(0f, 1f)
+            val env = edge * edge * (3f - 2f * edge)
+            val x = centerX + sin((y - pillTopPx) * twoPiOverLambda - phaseRad) * amp * env
+            if (first) {
+                wavePath.moveTo(x, y)
+                first = false
+            } else {
+                wavePath.lineTo(x, y)
+            }
+            y += waveStepPx
+        }
+        wavePath.lineTo(centerX, pillBottomPx)
+        canvas.drawPath(wavePath, indicatorPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -167,4 +334,9 @@ class EdgeTriggerView(
 
     private fun dp(value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
+    companion object {
+        // ~30 fps cap keeps LTPO overhead low while staying silky smooth on a 3.2dp line
+        private const val WAVE_FRAME_INTERVAL_MS = 33L
+    }
 }

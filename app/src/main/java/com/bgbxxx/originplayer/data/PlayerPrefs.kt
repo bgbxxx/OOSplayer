@@ -19,6 +19,8 @@ data class PlayerSettings(
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
     val showEdgeIndicator: Boolean = false,
+    val edgeIndicatorAlpha: Float = 0.54f,
+    val edgeIndicatorWave: Boolean = false,
     val hideOnKeyboard: Boolean = true
 ) {
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
@@ -52,6 +54,8 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_TRIGGER_HEIGHT, next.triggerHeightDp)
                 .putInt(KEY_TRIGGER_OFFSET, next.triggerBottomOffsetDp)
                 .putBoolean(KEY_SHOW_EDGE_INDICATOR, next.showEdgeIndicator)
+                .putFloat(KEY_EDGE_INDICATOR_ALPHA, next.edgeIndicatorAlpha.coerceIn(0.15f, 1.0f))
+                .putBoolean(KEY_EDGE_INDICATOR_WAVE, next.edgeIndicatorWave)
                 .putBoolean(KEY_HIDE_ON_KEYBOARD, next.hideOnKeyboard)
                 .apply()
             next
@@ -71,6 +75,8 @@ class PlayerPrefs(context: Context) {
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
         private const val KEY_SHOW_EDGE_INDICATOR = "show_edge_indicator"
+        private const val KEY_EDGE_INDICATOR_ALPHA = "edge_indicator_alpha"
+        private const val KEY_EDGE_INDICATOR_WAVE = "edge_indicator_wave"
         private const val KEY_HIDE_ON_KEYBOARD = "hide_on_keyboard"
 
         private val LOCK = Any()
@@ -105,6 +111,8 @@ class PlayerPrefs(context: Context) {
                 triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140).coerceIn(72, 200),
                 triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320),
                 showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false),
+                edgeIndicatorAlpha = prefs.getFloat(KEY_EDGE_INDICATOR_ALPHA, 0.54f).coerceIn(0.15f, 1.0f),
+                edgeIndicatorWave = prefs.getBoolean(KEY_EDGE_INDICATOR_WAVE, false),
                 hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true)
             )
         }
