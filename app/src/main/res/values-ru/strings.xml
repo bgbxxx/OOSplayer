@@ -49,7 +49,7 @@
     <string name="perm_notification_title">Доступ к уведомлениям</string>
     <string name="perm_notification_sub">Перехват всех плееров, обложек, перемотки и лайков</string>
     <string name="perm_a11y_title">Спец. возможности (опционально)</string>
-    <string name="perm_a11y_sub">Нужны только для скрытия при клавиатуре, локскрина и AOSP-блюра по скриншоту</string>
+    <string name="perm_a11y_sub">Скрытие при клавиатуре, пропуск тапов в зоне свайпа, локскрин и AOSP-блюр</string>
     <string name="perm_overlay_title">Поверх других приложений</string>
     <string name="perm_overlay_sub">Работа полоски жеста и плеера без спец. возможностей</string>
     <string name="perm_battery_title">Фоновая работа</string>

@@ -18,12 +18,14 @@ import com.bgbxxx.originplayer.data.EdgeSide
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class EdgeTriggerView(
     context: Context,
+    private val onPassThroughGesture: ((startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long) -> Unit)? = null,
     private val onSwipeInward: () -> Unit
 ) : View(context) {
 
@@ -58,6 +60,7 @@ class EdgeTriggerView(
     private val cornerRadii = FloatArray(8)
     private val cornerRadiusPx = dp(14f)
     private val swipeThresholdPx = dp(18f)
+    private val tapSlopPx = dp(10f)
     // Stay strictly below Android's hard 200 dp per-edge exclusion cap so WMS never trims the top/bottom
     private val maxExclusionHeightPx = floor(dp(198f).toDouble()).toInt().coerceAtLeast(1)
     private val maxWaveAmpPx = dp(1.9f)
@@ -86,7 +89,10 @@ class EdgeTriggerView(
 
     private var downRawX = 0f
     private var downRawY = 0f
+    private var downTimeMs = 0L
+    private var maxMovePx = 0f
     private var swipeTriggered = false
+    private var passThroughActive = false
 
     private val delayedExclusionSync = Runnable { applySystemGestureExclusion() }
     private val attachExclusionSync = Runnable { refreshSystemGestureExclusion() }
@@ -175,6 +181,13 @@ class EdgeTriggerView(
         }
         if (visualChanged) {
             invalidate()
+        }
+    }
+
+    fun setPassThroughActive(active: Boolean) {
+        passThroughActive = active
+        if (active) {
+            swipeTriggered = false
         }
     }
 
@@ -383,21 +396,52 @@ class EdgeTriggerView(
         }
     }
 
+    private fun forwardNonSwipeGesture(event: MotionEvent) {
+        val callback = onPassThroughGesture ?: return
+        val upRawX = event.rawX
+        val upRawY = event.rawY
+        val elapsedMs = (event.eventTime - downTimeMs).coerceAtLeast(1L)
+
+        if (maxMovePx <= tapSlopPx) {
+            // Forward tap or long-press directly to the underlying app
+            val tapDurationMs = if (elapsedMs >= 380L) elapsedMs.coerceAtMost(850L) else 25L
+            callback(downRawX, downRawY, downRawX, downRawY, tapDurationMs)
+        } else {
+            val absDx = abs(upRawX - downRawX)
+            val absDy = abs(upRawY - downRawY)
+            if (absDy > tapSlopPx && absDy > absDx) {
+                // Forward vertical scroll started inside the edge strip
+                val scrollDurationMs = elapsedMs.coerceIn(45L, 260L)
+                callback(downRawX, downRawY, upRawX, upRawY, scrollDurationMs)
+            }
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (passThroughActive) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 downRawX = event.rawX
                 downRawY = event.rawY
+                downTimeMs = event.eventTime
+                maxMovePx = 0f
                 swipeTriggered = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                val moveDist = max(abs(event.rawX - downRawX), abs(event.rawY - downRawY))
+                if (moveDist > maxMovePx) maxMovePx = moveDist
                 tryTriggerSwipe(event)
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val moveDist = max(abs(event.rawX - downRawX), abs(event.rawY - downRawY))
+                if (moveDist > maxMovePx) maxMovePx = moveDist
                 tryTriggerSwipe(event)
+                if (!swipeTriggered) {
+                    forwardNonSwipeGesture(event)
+                }
                 swipeTriggered = false
                 return true
             }

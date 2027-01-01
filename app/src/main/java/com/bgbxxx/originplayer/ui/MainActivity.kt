@@ -1283,9 +1283,9 @@ private fun LayoutSettingsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = settings.triggerWidthDp.coerceIn(16, 48).toFloat(),
+                    value = settings.triggerWidthDp.coerceIn(12, 48).toFloat(),
                     onValueChange = { onTriggerWidthChange(it.roundToInt()) },
-                    valueRange = 16f..48f,
+                    valueRange = 12f..48f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
             }

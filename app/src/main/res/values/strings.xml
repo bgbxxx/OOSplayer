@@ -49,7 +49,7 @@
     <string name="perm_notification_title">Notification access</string>
     <string name="perm_notification_sub">Read active players, album art, seeking, and likes</string>
     <string name="perm_a11y_title">Accessibility (optional)</string>
-    <string name="perm_a11y_sub">Only needed for keyboard hiding, lockscreen overlay &amp; AOSP screen blur</string>
+    <string name="perm_a11y_sub">Keyboard hiding, tap pass-through in swipe zone, lockscreen &amp; AOSP blur</string>
     <string name="perm_overlay_title">Display over other apps</string>
     <string name="perm_overlay_sub">Runs edge trigger &amp; player without Accessibility</string>
     <string name="perm_battery_title">Background activity</string>

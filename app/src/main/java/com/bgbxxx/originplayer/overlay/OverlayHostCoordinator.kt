@@ -183,7 +183,10 @@ object OverlayHostCoordinator {
                     a11yWindowContext = svc,
                     appContext = svc.applicationContext,
                     prefs = PlayerPrefs(svc),
-                    screenshotProvider = { cb -> svc.captureScreenForBlur(cb) }
+                    screenshotProvider = { cb -> svc.captureScreenForBlur(cb) },
+                    gesturePassThroughProvider = { sx, sy, ex, ey, dur, onDone ->
+                        svc.dispatchPassThroughGesture(sx, sy, ex, ey, dur, onDone)
+                    }
                 )
                 activeOwner = svc
                 activeManager = mgr
@@ -198,7 +201,8 @@ object OverlayHostCoordinator {
                     a11yWindowContext = null,
                     appContext = svc.applicationContext,
                     prefs = PlayerPrefs(svc),
-                    screenshotProvider = null
+                    screenshotProvider = null,
+                    gesturePassThroughProvider = null
                 )
                 activeOwner = svc
                 activeManager = mgr

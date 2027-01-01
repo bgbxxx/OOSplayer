@@ -53,7 +53,7 @@ data class PlayerSettings(
         blurRadiusDp = blurRadiusDp.coerceIn(0, 40),
         scaleFactor = scaleFactor.coerceIn(0.75f, 1.25f),
         playerVerticalPositionPct = playerVerticalPositionPct.coerceIn(-1, 100),
-        triggerWidthDp = triggerWidthDp.coerceIn(16, 48),
+        triggerWidthDp = triggerWidthDp.coerceIn(12, 48),
         triggerHeightDp = triggerHeightDp.coerceIn(72, 196),
         triggerBottomOffsetDp = triggerBottomOffsetDp.coerceIn(24, 320),
         edgeIndicatorAlpha = edgeIndicatorAlpha.coerceIn(0.15f, 1.0f),

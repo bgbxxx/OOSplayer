@@ -1,10 +1,14 @@
 package com.bgbxxx.originplayer.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Path
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -13,11 +17,14 @@ import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
-// Optional Accessibility service: adds keyboard detection, lockscreen overlay & AOSP screen blur
+// Optional Accessibility service: adds keyboard detection, tap pass-through, lockscreen overlay & AOSP screen blur
 class EdgeAccessibilityService : AccessibilityService() {
 
     private val imeBoundsRect = Rect()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val delayedImeRefresh = Runnable { refreshKeyboardVisibility() }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -28,7 +35,7 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        refreshKeyboardVisibility()
+        scheduleKeyboardRefresh()
         OverlayHostCoordinator.onConfigurationChanged(newConfig)
     }
 
@@ -36,9 +43,56 @@ class EdgeAccessibilityService : AccessibilityService() {
         when (event?.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                refreshKeyboardVisibility()
+                scheduleKeyboardRefresh()
             }
         }
+    }
+
+    private fun scheduleKeyboardRefresh() {
+        refreshKeyboardVisibility()
+        mainHandler.removeCallbacks(delayedImeRefresh)
+        mainHandler.postDelayed(delayedImeRefresh, IME_ANIMATION_RECHECK_MS)
+    }
+
+    /**
+     * Forwards a non-swipe tap, long-press, or vertical scroll that started inside the edge strip
+     * to the underlying app while the strip is temporarily marked FLAG_NOT_TOUCHABLE.
+     */
+    fun dispatchPassThroughGesture(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long,
+        onFinished: () -> Unit
+    ): Boolean {
+        val sx = startX.coerceAtLeast(0f)
+        val sy = startY.coerceAtLeast(0f)
+        val ex = endX.coerceAtLeast(0f)
+        val ey = endY.coerceAtLeast(0f)
+
+        val path = Path().apply {
+            moveTo(sx, sy)
+            if (abs(ex - sx) >= 1f || abs(ey - sy) >= 1f) {
+                lineTo(ex, ey)
+            }
+        }
+        val safeDuration = durationMs.coerceIn(10L, 900L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                onFinished()
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                onFinished()
+            }
+        }
+        return runCatching {
+            dispatchGesture(gesture, callback, null)
+        }.getOrDefault(false)
     }
 
     /**
@@ -80,8 +134,8 @@ class EdgeAccessibilityService : AccessibilityService() {
             val bounds = wm?.currentWindowMetrics?.bounds
             val screenW = bounds?.width() ?: resources.displayMetrics.widthPixels
             val screenH = bounds?.height() ?: resources.displayMetrics.heightPixels
-            val minImeHeightPx = (140f * resources.displayMetrics.density).toInt()
-            val minImeWidthPx = (screenW * 0.45f).toInt()
+            val minImeHeightPx = (96f * resources.displayMetrics.density).toInt()
+            val minImeWidthPx = (screenW * 0.40f).toInt()
 
             windows.any { win ->
                 if (win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@any false
@@ -98,6 +152,7 @@ class EdgeAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(delayedImeRefresh)
         _isRunning.value = false
         _isKeyboardVisible.value = false
         OverlayHostCoordinator.onAccessibilityDisconnected(this)
@@ -105,6 +160,8 @@ class EdgeAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val IME_ANIMATION_RECHECK_MS = 160L
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 

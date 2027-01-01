@@ -58,7 +58,8 @@ class OverlayWindowManager(
     private val a11yWindowContext: Context?,
     private val appContext: Context,
     private val prefs: PlayerPrefs,
-    private val screenshotProvider: (((Bitmap?) -> Unit) -> Unit)? = null
+    private val screenshotProvider: (((Bitmap?) -> Unit) -> Unit)? = null,
+    private val gesturePassThroughProvider: ((Float, Float, Float, Float, Long, () -> Unit) -> Boolean)? = null
 ) {
 
     private val canUseA11yOverlay: Boolean = a11yWindowContext != null
@@ -80,6 +81,9 @@ class OverlayWindowManager(
     private var lastTriggerBottomOffsetPx: Int = -1
     private var lastTriggerEdgeSide: EdgeSide? = null
     private var lastTriggerWindowType: Int = -1
+    private var triggerPassThroughActive: Boolean = false
+    private var triggerPassThroughDispatchRunnable: Runnable? = null
+    private var triggerPassThroughRestoreRunnable: Runnable? = null
     private var sizePreviewView: WindowSizePreviewView? = null
     private var lastSizePreviewWindowType: Int = -1
 
@@ -275,6 +279,9 @@ class OverlayWindowManager(
         openingOverlayInProgress = false
         originCardFallbackRunnable = null
         originCardGraceRunnable = null
+        triggerPassThroughActive = false
+        triggerPassThroughDispatchRunnable = null
+        triggerPassThroughRestoreRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
         unregisterAudioCallback()
         if (screenReceiverRegistered) {
@@ -478,7 +485,8 @@ class OverlayWindowManager(
         heightPx: Int,
         bottomOffsetPx: Int,
         edgeSide: EdgeSide,
-        windowType: Int
+        windowType: Int,
+        passThrough: Boolean = false
     ): WindowManager.LayoutParams = WindowManager.LayoutParams(
         widthPx,
         heightPx,
@@ -486,7 +494,8 @@ class OverlayWindowManager(
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            if (passThrough) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0,
         PixelFormat.TRANSLUCENT
     ).apply {
         // Explicit LEFT/RIGHT avoids any locale-dependent mirroring
@@ -508,7 +517,7 @@ class OverlayWindowManager(
             return
         }
 
-        val widthPx = dp(lastSettings.triggerWidthDp.coerceIn(16, 48).toFloat()).roundToInt()
+        val widthPx = dp(lastSettings.triggerWidthDp.coerceIn(12, 48).toFloat()).roundToInt()
         val heightPx = dp(lastSettings.triggerHeightDp.coerceIn(72, 196).toFloat()).roundToInt()
             .coerceAtMost((metrics.height - metrics.topInset).coerceAtLeast(1))
         val rawBottomOffsetPx = dp(lastSettings.triggerBottomOffsetDp.toFloat()).roundToInt()
@@ -526,9 +535,17 @@ class OverlayWindowManager(
         val existing = edgeTriggerView
         if (existing == null) {
             val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide, windowType)
-            val view = EdgeTriggerView(ctx) {
-                openPlayerOverlay()
-            }
+            val view = EdgeTriggerView(
+                context = ctx,
+                onPassThroughGesture = if (gesturePassThroughProvider != null) {
+                    { sx, sy, ex, ey, dur -> forwardEdgeTouchPassThrough(sx, sy, ex, ey, dur) }
+                } else {
+                    null
+                },
+                onSwipeInward = {
+                    openPlayerOverlay()
+                }
+            )
             view.updateStyle(
                 highlightPreview = highlightPreview,
                 showSubtleIndicator = lastSettings.showEdgeIndicator,
@@ -565,7 +582,14 @@ class OverlayWindowManager(
                 bottomOffsetPx != lastTriggerBottomOffsetPx ||
                 edgeSide != lastTriggerEdgeSide
             if (geometryChanged) {
-                val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide, windowType)
+                val lp = buildEdgeTriggerLayoutParams(
+                    widthPx,
+                    heightPx,
+                    bottomOffsetPx,
+                    edgeSide,
+                    windowType,
+                    passThrough = triggerPassThroughActive
+                )
                 runCatching {
                     wm.updateViewLayout(existing, lp)
                     existing.refreshSystemGestureExclusion()
@@ -581,7 +605,92 @@ class OverlayWindowManager(
         }
     }
 
+    private fun forwardEdgeTouchPassThrough(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long
+    ) {
+        if (stopped || triggerPassThroughActive) return
+        val dispatchFn = gesturePassThroughProvider ?: return
+        val view = edgeTriggerView ?: return
+        val windowType = lastTriggerWindowType
+        if (windowType < 0 || lastTriggerWidthPx <= 0 || lastTriggerHeightPx <= 0) return
+
+        triggerPassThroughActive = true
+        view.setPassThroughActive(true)
+
+        val nonTouchableLp = buildEdgeTriggerLayoutParams(
+            widthPx = lastTriggerWidthPx,
+            heightPx = lastTriggerHeightPx,
+            bottomOffsetPx = lastTriggerBottomOffsetPx,
+            edgeSide = lastTriggerEdgeSide ?: lastSettings.edgeSide,
+            windowType = windowType,
+            passThrough = true
+        )
+        val updated = runCatching { wmForWindowType(windowType).updateViewLayout(view, nonTouchableLp) }.isSuccess
+        if (!updated) {
+            restoreEdgeTriggerTouchable()
+            return
+        }
+
+        val restore = Runnable { restoreEdgeTriggerTouchable() }
+        triggerPassThroughRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        triggerPassThroughRestoreRunnable = restore
+        mainHandler.postDelayed(restore, durationMs.coerceIn(10L, 900L) + PASS_THROUGH_RESTORE_SAFETY_MS)
+
+        val dispatch = Runnable {
+            triggerPassThroughDispatchRunnable = null
+            if (stopped || !triggerPassThroughActive) {
+                restoreEdgeTriggerTouchable()
+                return@Runnable
+            }
+            val accepted = dispatchFn(startX, startY, endX, endY, durationMs) {
+                mainHandler.post { restoreEdgeTriggerTouchable() }
+            }
+            if (!accepted) {
+                restoreEdgeTriggerTouchable()
+            }
+        }
+        triggerPassThroughDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        triggerPassThroughDispatchRunnable = dispatch
+        mainHandler.postDelayed(dispatch, PASS_THROUGH_SYNC_DELAY_MS)
+    }
+
+    private fun restoreEdgeTriggerTouchable() {
+        triggerPassThroughDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        triggerPassThroughDispatchRunnable = null
+        triggerPassThroughRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        triggerPassThroughRestoreRunnable = null
+        if (!triggerPassThroughActive) return
+        triggerPassThroughActive = false
+
+        val view = edgeTriggerView ?: return
+        view.setPassThroughActive(false)
+        val windowType = lastTriggerWindowType
+        if (!stopped && windowType >= 0 && lastTriggerWidthPx > 0 && lastTriggerHeightPx > 0) {
+            val touchableLp = buildEdgeTriggerLayoutParams(
+                widthPx = lastTriggerWidthPx,
+                heightPx = lastTriggerHeightPx,
+                bottomOffsetPx = lastTriggerBottomOffsetPx,
+                edgeSide = lastTriggerEdgeSide ?: lastSettings.edgeSide,
+                windowType = windowType,
+                passThrough = false
+            )
+            runCatching {
+                wmForWindowType(windowType).updateViewLayout(view, touchableLp)
+                view.refreshSystemGestureExclusion()
+            }
+        }
+    }
+
     private fun removeEdgeTrigger() {
+        triggerPassThroughDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        triggerPassThroughDispatchRunnable = null
+        triggerPassThroughRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        triggerPassThroughRestoreRunnable = null
+        triggerPassThroughActive = false
         val view = edgeTriggerView ?: return
         val prevType = lastTriggerWindowType
         edgeTriggerView = null
@@ -1184,6 +1293,8 @@ class OverlayWindowManager(
         private const val SCREENSHOT_TIMEOUT_MS = 280L
         private const val ORIGIN_CARD_FALLBACK_MS = 450L
         private const val ORIGIN_CARD_GRACE_MS = 350L
+        private const val PASS_THROUGH_SYNC_DELAY_MS = 32L
+        private const val PASS_THROUGH_RESTORE_SAFETY_MS = 320L
 
         private val _triggerAttached = MutableStateFlow(false)
         val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()
