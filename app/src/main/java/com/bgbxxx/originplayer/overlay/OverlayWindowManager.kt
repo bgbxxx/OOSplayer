@@ -52,16 +52,19 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// Unified single-Dialog player overlay: card + live blur move 1:1 on the same SurfaceFlinger layer
+// Unified single-Dialog player overlay: runs via MediaHubService + SYSTEM_ALERT_WINDOW or optional Accessibility
 class OverlayWindowManager(
-    private val service: EdgeAccessibilityService,
-    private val prefs: PlayerPrefs
+    private val windowContext: Context,
+    private val appContext: Context,
+    private val prefs: PlayerPrefs,
+    private val canUseA11yOverlay: Boolean,
+    private val screenshotProvider: (((Bitmap?) -> Unit) -> Unit)? = null
 ) {
 
     private val windowManager =
-        service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        windowContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val audioManager =
-        service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -70,7 +73,9 @@ class OverlayWindowManager(
     private var lastTriggerHeightPx: Int = -1
     private var lastTriggerBottomOffsetPx: Int = -1
     private var lastTriggerEdgeSide: EdgeSide? = null
+    private var lastTriggerWindowType: Int = -1
     private var sizePreviewView: WindowSizePreviewView? = null
+    private var lastSizePreviewWindowType: Int = -1
 
     private var screenInteractive: Boolean = queryScreenInteractive()
     private var keyguardLocked: Boolean = queryKeyguardLocked()
@@ -99,7 +104,7 @@ class OverlayWindowManager(
         }
     }
 
-    private var currentOutputType: AudioOutputType = AudioOutputHelper.resolveCurrentOutputType(service)
+    private var currentOutputType: AudioOutputType = AudioOutputHelper.resolveCurrentOutputType(appContext)
     private var audioCallbackRegistered: Boolean = false
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshAudioOutput()
@@ -122,7 +127,7 @@ class OverlayWindowManager(
     private var lastSettings: PlayerSettings = prefs.read()
     private var lastSessions: List<MediaSessionSnapshot> = emptyList()
     private var lastSelectedPkg: String? = null
-    private var lastLandscape: Boolean = EdgeAccessibilityService.isLandscape.value
+    private var lastLandscape: Boolean = OverlayHostCoordinator.isLandscape.value
     private var lastKeyboardVisible: Boolean = EdgeAccessibilityService.isKeyboardVisible.value
     private var lastPreview: OverlayPreviewState = OverlayPreviewBus.state.value
 
@@ -149,7 +154,7 @@ class OverlayWindowManager(
             }
             runCatching {
                 ContextCompat.registerReceiver(
-                    service,
+                    appContext,
                     screenStateReceiver,
                     filter,
                     ContextCompat.RECEIVER_NOT_EXPORTED
@@ -159,12 +164,12 @@ class OverlayWindowManager(
         }
         _crossWindowBlurEnabled.value = queryCrossWindowBlurEnabled()
         runCatching {
-            windowManager.addCrossWindowBlurEnabledListener(service.mainExecutor, blurEnabledListener)
+            windowManager.addCrossWindowBlurEnabledListener(appContext.mainExecutor, blurEnabledListener)
         }
 
         scope.launch {
             val envFlow = combine(
-                EdgeAccessibilityService.isLandscape,
+                OverlayHostCoordinator.isLandscape,
                 EdgeAccessibilityService.isKeyboardVisible
             ) { landscape, keyboard -> landscape to keyboard }
 
@@ -188,7 +193,7 @@ class OverlayWindowManager(
                     lastPreview = bundle.preview
 
                     if (prevPaused != bundle.settings.overlayPaused) {
-                        OriginPlayerTileService.requestTileRefresh(service)
+                        OriginPlayerTileService.requestTileRefresh(appContext)
                         if (bundle.settings.overlayPaused && playerDialog != null) {
                             dismissPlayerOverlay(reapply = false)
                         }
@@ -210,6 +215,13 @@ class OverlayWindowManager(
         }
     }
 
+    fun refreshEnvironment() {
+        mainHandler.post {
+            _crossWindowBlurEnabled.value = queryCrossWindowBlurEnabled()
+            applyAllOverlays()
+        }
+    }
+
     fun onConfigurationChanged() {
         mainHandler.post {
             if (playerDialog != null) {
@@ -226,7 +238,7 @@ class OverlayWindowManager(
         unregisterAudioCallback()
         if (screenReceiverRegistered) {
             screenReceiverRegistered = false
-            runCatching { service.unregisterReceiver(screenStateReceiver) }
+            runCatching { appContext.unregisterReceiver(screenStateReceiver) }
         }
         runCatching {
             windowManager.removeCrossWindowBlurEnabledListener(blurEnabledListener)
@@ -238,9 +250,20 @@ class OverlayWindowManager(
         _triggerAttached.value = false
     }
 
+    private fun resolveOverlayWindowType(): Int? {
+        val canDraw = Settings.canDrawOverlays(appContext)
+        if (!keyguardLocked && canDraw) {
+            return WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+        if (canUseA11yOverlay) {
+            return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        return null
+    }
+
     private fun registerAudioCallback() {
         if (audioCallbackRegistered) return
-        currentOutputType = AudioOutputHelper.resolveCurrentOutputType(service)
+        currentOutputType = AudioOutputHelper.resolveCurrentOutputType(appContext)
         runCatching {
             audioManager?.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
             audioCallbackRegistered = true
@@ -254,7 +277,7 @@ class OverlayWindowManager(
     }
 
     private fun refreshAudioOutput() {
-        val next = AudioOutputHelper.resolveCurrentOutputType(service)
+        val next = AudioOutputHelper.resolveCurrentOutputType(appContext)
         if (next != currentOutputType) {
             currentOutputType = next
             applyAllOverlays()
@@ -262,12 +285,12 @@ class OverlayWindowManager(
     }
 
     private fun queryScreenInteractive(): Boolean {
-        val pm = service.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         return pm?.isInteractive ?: true
     }
 
     private fun queryKeyguardLocked(): Boolean {
-        val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         return km?.isKeyguardLocked == true
     }
 
@@ -302,8 +325,8 @@ class OverlayWindowManager(
             )
         } else {
             ScreenMetrics(
-                width = service.resources.displayMetrics.widthPixels,
-                height = service.resources.displayMetrics.heightPixels,
+                width = windowContext.resources.displayMetrics.widthPixels,
+                height = windowContext.resources.displayMetrics.heightPixels,
                 topInset = 0,
                 bottomInset = 0
             )
@@ -315,7 +338,7 @@ class OverlayWindowManager(
         keyguardLocked = queryKeyguardLocked()
         val (session, sessionIndex, sessionCount) = activeSessionInfo()
         val palette = PlayerThemeResolver.resolve(
-            context = service,
+            context = appContext,
             mode = lastSettings.colorSourceMode,
             albumArt = session?.albumArt,
             custom = lastSettings.toCustomColorConfig()
@@ -323,7 +346,7 @@ class OverlayWindowManager(
 
         val playerOpen = playerDialog != null || openingOverlayInProgress
         val allowedInOrientation = !lastLandscape || lastSettings.allowLandscape
-        val blockedByKeyboard = lastSettings.hideOnKeyboard && lastKeyboardVisible
+        val blockedByKeyboard = canUseA11yOverlay && lastSettings.hideOnKeyboard && lastKeyboardVisible
         val blockedByLockscreen = lastSettings.blockOnLockscreen && keyguardLocked
         val paused = lastSettings.overlayPaused
 
@@ -375,18 +398,20 @@ class OverlayWindowManager(
         widthPx: Int,
         heightPx: Int,
         bottomOffsetPx: Int,
-        edgeSide: EdgeSide
+        edgeSide: EdgeSide,
+        windowType: Int
     ): WindowManager.LayoutParams = WindowManager.LayoutParams(
         widthPx,
         heightPx,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        windowType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT
     ).apply {
-        gravity = (if (edgeSide == EdgeSide.LEFT) Gravity.START else Gravity.END) or Gravity.BOTTOM
+        // Explicit LEFT/RIGHT avoids any locale-dependent mirroring
+        gravity = (if (edgeSide == EdgeSide.LEFT) Gravity.LEFT else Gravity.RIGHT) or Gravity.BOTTOM
         x = 0
         y = bottomOffsetPx
         layoutInDisplayCutoutMode =
@@ -394,15 +419,25 @@ class OverlayWindowManager(
     }
 
     private fun ensureEdgeTriggerAttached(highlightPreview: Boolean, isPlaying: Boolean) {
-        val widthPx = dp(lastSettings.triggerWidthDp.toFloat()).roundToInt()
-        val heightPx = dp(lastSettings.triggerHeightDp.coerceIn(72, 200).toFloat()).roundToInt()
+        val windowType = resolveOverlayWindowType()
+        if (windowType == null) {
+            removeEdgeTrigger()
+            return
+        }
+
+        val widthPx = dp(lastSettings.triggerWidthDp.coerceIn(16, 48).toFloat()).roundToInt()
+        val heightPx = dp(lastSettings.triggerHeightDp.coerceIn(72, 196).toFloat()).roundToInt()
         val bottomOffsetPx = dp(lastSettings.triggerBottomOffsetDp.toFloat()).roundToInt()
         val edgeSide = lastSettings.edgeSide
 
+        if (edgeTriggerView != null && lastTriggerWindowType != windowType) {
+            removeEdgeTrigger()
+        }
+
         val existing = edgeTriggerView
         if (existing == null) {
-            val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide)
-            val view = EdgeTriggerView(service) {
+            val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide, windowType)
+            val view = EdgeTriggerView(windowContext) {
                 openPlayerOverlay()
             }
             view.updateStyle(
@@ -421,6 +456,7 @@ class OverlayWindowManager(
                 lastTriggerHeightPx = heightPx
                 lastTriggerBottomOffsetPx = bottomOffsetPx
                 lastTriggerEdgeSide = edgeSide
+                lastTriggerWindowType = windowType
                 clearError()
             }.onFailure { err ->
                 recordError("addEdgeTrigger", err)
@@ -440,9 +476,10 @@ class OverlayWindowManager(
                 bottomOffsetPx != lastTriggerBottomOffsetPx ||
                 edgeSide != lastTriggerEdgeSide
             if (geometryChanged) {
-                val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide)
+                val lp = buildEdgeTriggerLayoutParams(widthPx, heightPx, bottomOffsetPx, edgeSide, windowType)
                 runCatching {
                     windowManager.updateViewLayout(existing, lp)
+                    existing.refreshSystemGestureExclusion()
                     lastTriggerWidthPx = widthPx
                     lastTriggerHeightPx = heightPx
                     lastTriggerBottomOffsetPx = bottomOffsetPx
@@ -462,15 +499,22 @@ class OverlayWindowManager(
         lastTriggerHeightPx = -1
         lastTriggerBottomOffsetPx = -1
         lastTriggerEdgeSide = null
+        lastTriggerWindowType = -1
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
     private fun ensureSizePreviewAttached(palette: com.bgbxxx.originplayer.theme.PlayerPalette) {
+        val windowType = resolveOverlayWindowType()
+        if (windowType == null) {
+            removeSizePreview()
+            return
+        }
+
         val m = computeScreenMetrics()
         val spec = PlayerOverlayGeometry.compute(
             screenWidthPx = m.width,
             screenHeightPx = m.height,
-            density = service.resources.displayMetrics.density,
+            density = windowContext.resources.displayMetrics.density,
             topInsetPx = m.topInset,
             bottomInsetPx = m.bottomInset,
             scaleFactor = lastSettings.scaleFactor,
@@ -480,14 +524,18 @@ class OverlayWindowManager(
             verticalPositionPct = lastSettings.playerVerticalPositionPct
         )
 
+        if (sizePreviewView != null && lastSizePreviewWindowType != windowType) {
+            removeSizePreview()
+        }
+
         val existing = sizePreviewView
         if (existing == null) {
-            val view = WindowSizePreviewView(service)
+            val view = WindowSizePreviewView(windowContext)
             view.updatePreview(spec, palette)
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -501,6 +549,7 @@ class OverlayWindowManager(
             runCatching {
                 windowManager.addView(view, lp)
                 sizePreviewView = view
+                lastSizePreviewWindowType = windowType
                 clearError()
             }.onFailure { err ->
                 recordError("addSizePreview", err)
@@ -513,6 +562,7 @@ class OverlayWindowManager(
     private fun removeSizePreview() {
         val view = sizePreviewView ?: return
         sizePreviewView = null
+        lastSizePreviewWindowType = -1
         runCatching { windowManager.removeViewImmediate(view) }
     }
 
@@ -528,9 +578,10 @@ class OverlayWindowManager(
         if (playerDialog != null || openingOverlayInProgress) return
         if (lastLandscape && !lastSettings.allowLandscape) return
         keyguardLocked = queryKeyguardLocked()
+        if (resolveOverlayWindowType() == null) return
         if (!bypassGuards && lastSettings.overlayPaused) return
         if (!bypassGuards && lastSettings.blockOnLockscreen && keyguardLocked) return
-        if (!bypassGuards && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
+        if (!bypassGuards && canUseA11yOverlay && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
 
         removeSizePreview()
         removeEdgeTrigger()
@@ -540,13 +591,15 @@ class OverlayWindowManager(
         val targetBlurPx = computeTargetBlurPx()
         val liveBlurActive = liveBlurSupported && targetBlurPx > 0
         val cardStyle = lastSettings.cardStyle
+        val captureFn = screenshotProvider
 
         val needsScreenshotFallback = !liveBlurActive &&
             targetBlurPx > 0 &&
+            captureFn != null &&
             lastSettings.blurFallbackMode == BlurFallbackMode.SCREENSHOT_BLUR &&
             cardStyle != PlayerCardStyle.ARTWORK_GLASS
 
-        if (needsScreenshotFallback) {
+        if (needsScreenshotFallback && captureFn != null) {
             openingOverlayInProgress = true
             val gen = ++openRequestGeneration
             var finished = false
@@ -559,7 +612,7 @@ class OverlayWindowManager(
             }
             mainHandler.postDelayed(timeoutRunnable, SCREENSHOT_TIMEOUT_MS)
 
-            service.captureScreenForBlur { bmp ->
+            captureFn { bmp ->
                 mainHandler.post {
                     mainHandler.removeCallbacks(timeoutRunnable)
                     if (finished || gen != openRequestGeneration) {
@@ -586,6 +639,13 @@ class OverlayWindowManager(
             return
         }
 
+        val windowType = resolveOverlayWindowType()
+        if (windowType == null) {
+            runCatching { if (screenshotBackdrop != null && !screenshotBackdrop.isRecycled) screenshotBackdrop.recycle() }
+            applyAllOverlays()
+            return
+        }
+
         val edgeSide = lastSettings.edgeSide
         val cardStyle = lastSettings.cardStyle
         val isFullscreen = (cardStyle == PlayerCardStyle.ORIGIN_CARD)
@@ -594,7 +654,7 @@ class OverlayWindowManager(
         val spec = PlayerOverlayGeometry.compute(
             screenWidthPx = m.width,
             screenHeightPx = m.height,
-            density = service.resources.displayMetrics.density,
+            density = windowContext.resources.displayMetrics.density,
             topInsetPx = m.topInset,
             bottomInsetPx = m.bottomInset,
             scaleFactor = lastSettings.scaleFactor,
@@ -609,7 +669,7 @@ class OverlayWindowManager(
         val baseX = spec.cardRect.left.roundToInt()
         val baseY = spec.cardRect.top.roundToInt()
 
-        val themedContext = ContextThemeWrapper(service, R.style.Theme_OriginBlurLayer)
+        val themedContext = ContextThemeWrapper(windowContext, R.style.Theme_OriginBlurLayer)
         val shownAtMs = SystemClock.uptimeMillis()
         val dismissTravelPx = if (edgeSide == EdgeSide.LEFT) {
             (baseX + cardW + dp(16f)).coerceAtLeast(cardW.toFloat())
@@ -679,21 +739,13 @@ class OverlayWindowManager(
             dialog.setContentView(overlay)
 
             val win = dialog.window ?: error("Dialog window is null")
-            // TYPE_APPLICATION_OVERLAY sits above all user apps while staying BELOW SystemUI
-            // (volume slider, screenshot preview thumbnail, status bar, notification shade).
-            val useAppOverlayLayer = !keyguardLocked && Settings.canDrawOverlays(service)
-            win.setType(
-                if (useAppOverlayLayer) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                else WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            )
+            win.setType(windowType)
             win.setDecorFitsSystemWindows(false)
             win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-            // Fullscreen ORIGIN_CARD handles outside taps directly; omitting FLAG_WATCH_OUTSIDE_TOUCH
-            // lets the user drag the volume slider or tap screenshot preview without closing the card.
             win.addFlags(
                 if (isFullscreen) baseFlags
                 else baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
@@ -820,7 +872,7 @@ class OverlayWindowManager(
     }
 
     private fun dp(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, service.resources.displayMetrics)
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, windowContext.resources.displayMetrics)
 
     private data class StateBundle(
         val settings: PlayerSettings,

@@ -9,7 +9,7 @@
     <!-- Quick Settings Tile -->
     <string name="qs_tile_active">Активен</string>
     <string name="qs_tile_paused">На паузе</string>
-    <string name="qs_tile_disabled">Нет доступа</string>
+    <string name="qs_tile_disabled">Выдай права</string>
 
     <!-- Media fallback -->
     <string name="media_untitled">Без названия</string>
@@ -48,10 +48,10 @@
     <string name="permissions_title">Разрешения</string>
     <string name="perm_notification_title">Доступ к уведомлениям</string>
     <string name="perm_notification_sub">Перехват всех плееров, обложек, перемотки и лайков</string>
-    <string name="perm_a11y_title">Спец. возможности (Blur &amp; Edge)</string>
-    <string name="perm_a11y_sub">Живой блюр, зона свайпа и отслеживание клавиатуры</string>
+    <string name="perm_a11y_title">Спец. возможности (опционально)</string>
+    <string name="perm_a11y_sub">Нужны только для скрытия при клавиатуре, локскрина и AOSP-блюра по скриншоту</string>
     <string name="perm_overlay_title">Поверх других приложений</string>
-    <string name="perm_overlay_sub">Чтобы громкость, скриншоты и статус-бар были поверх размытия</string>
+    <string name="perm_overlay_sub">Работа полоски и плеера без спец. возможностей (плюс громкость поверх блюра)</string>
     <string name="perm_battery_title">Фоновая работа</string>
     <string name="perm_battery_sub">Исключение из энергосбережения</string>
 
@@ -80,9 +80,10 @@
 
     <!-- Layout & gesture settings -->
     <string name="layout_title">Размер окна и зона жеста</string>
-    <string name="a11y_rebind_hint">Сервис спец. возможностей включён в настройках, но система его не запустила — выключи и снова включи тумблер OriginPlayer в Спец. возможностях.</string>
-    <string name="a11y_enable_hint">Включи «Спец. возможности (Blur &amp; Edge)» выше, чтобы видеть предпросмотр прямо поверх экрана и блокировать жест «Назад».</string>
-    <string name="status_summary">Полоска: %1$s • Клавиатура: %2$s • Живой блюр: %3$s</string>
+    <string name="a11y_rebind_hint">Спец. возможности отключились системой — выдай «Доступ к уведомлениям» и «Поверх других приложений» выше (тогда спец. возможности вообще не нужны), либо перевключи их.</string>
+    <string name="a11y_enable_hint">Выдай «Доступ к уведомлениям» и «Поверх других приложений» выше, чтобы включить полоску жеста (Спец. возможности не обязательны).</string>
+    <string name="status_summary">Режим: спец. возм. • Полоска: %1$s • Клавиатура: %2$s • Блюр: %3$s</string>
+    <string name="status_summary_no_a11y">Режим: без спец. возм. • Полоска: %1$s • Живой блюр: %2$s</string>
     <string name="status_strip_active">активна</string>
     <string name="status_strip_paused">на паузе</string>
     <string name="status_strip_hidden">скрыта</string>
@@ -110,8 +111,9 @@
     <string name="slider_blur_fmt">Сила живого размытия: %1$d dp</string>
     <string name="slider_blur_off">Сила живого размытия: выкл</string>
     <string name="slider_width_fmt">Ширина зоны свайпа: %1$d dp</string>
+    <string name="slider_width_hint">Если проскакивает системный «Назад», увеличь ширину до 26–32 dp</string>
     <string name="slider_height_fmt">Высота зоны свайпа: %1$d dp</string>
-    <string name="slider_height_hint">Системный жест «Назад» блокируется внутри зоны (лимит Android — 200 dp)</string>
+    <string name="slider_height_hint">Системный жест «Назад» блокируется по всей зоне (ограничено 196 dp под лимит Android 200 dp)</string>
     <string name="slider_offset_fmt">Отступ зоны снизу: %1$d dp</string>
 
     <string name="edge_indicator_title">Тонкий индикатор у края</string>
@@ -128,6 +130,7 @@
     <string name="block_lockscreen_sub">Прятать полоску жеста и запрещать вызов меню на экране блокировки</string>
     <string name="hide_keyboard_title">Скрывать при клавиатуре</string>
     <string name="hide_keyboard_sub">Прятать полоску жеста и не открывать плеер при открытой клавиатуре</string>
+    <string name="optional_a11y_required_note">Требуются опциональные Спец. возможности</string>
     <string name="landscape_title">Горизонтальный режим</string>
     <string name="landscape_sub">Компактная колонка сбоку в ландшафте</string>
     <string name="test_overlay_btn">Тест шторки с живым размытием</string>

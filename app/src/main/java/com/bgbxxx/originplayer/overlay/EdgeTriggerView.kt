@@ -18,6 +18,7 @@ import androidx.core.graphics.ColorUtils
 import com.bgbxxx.originplayer.data.EdgeSide
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -27,7 +28,6 @@ class EdgeTriggerView(
     private val onSwipeInward: () -> Unit
 ) : View(context) {
 
-    private val exclusionRect = Rect()
     private val zonePath = Path()
     private val drawRect = RectF()
     private val wavePath = Path()
@@ -58,8 +58,9 @@ class EdgeTriggerView(
 
     private val cornerRadii = FloatArray(8)
     private val cornerRadiusPx = dp(14f)
-    private val swipeThresholdPx = dp(24f)
-    private val maxExclusionHeightPx = dp(200f).toInt()
+    private val swipeThresholdPx = dp(18f)
+    // Stay strictly below Android's hard 200 dp per-edge exclusion cap so WMS never trims the top/bottom
+    private val maxExclusionHeightPx = floor(dp(198f).toDouble()).toInt().coerceAtLeast(1)
     private val maxWaveAmpPx = dp(1.9f)
     private val waveLengthPx = dp(18f)
     private val waveStepPx = dp(2.5f).coerceAtLeast(2f)
@@ -86,6 +87,8 @@ class EdgeTriggerView(
     private var downRawX = 0f
     private var downRawY = 0f
     private var swipeTriggered = false
+
+    private val delayedExclusionSync = Runnable { applySystemGestureExclusion() }
 
     init {
         isClickable = true
@@ -143,6 +146,7 @@ class EdgeTriggerView(
             if (width > 0 && height > 0) {
                 rebuildPaths(width, height)
             }
+            refreshSystemGestureExclusion()
         }
 
         val alphaByte = (clampedAlpha * 255f).roundToInt().coerceIn(38, 255)
@@ -154,6 +158,12 @@ class EdgeTriggerView(
         if (visualChanged) {
             invalidate()
         }
+    }
+
+    fun refreshSystemGestureExclusion() {
+        applySystemGestureExclusion()
+        removeCallbacks(delayedExclusionSync)
+        postDelayed(delayedExclusionSync, 120L)
     }
 
     private fun shouldAnimateWave(): Boolean =
@@ -222,11 +232,12 @@ class EdgeTriggerView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        post { applySystemGestureExclusion() }
+        post { refreshSystemGestureExclusion() }
         updateWaveAnimation()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(delayedExclusionSync)
         ampAnimator?.cancel()
         ampAnimator = null
         waveAnimator?.cancel()
@@ -237,13 +248,16 @@ class EdgeTriggerView(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         windowVisible = (visibility == View.VISIBLE)
+        if (windowVisible) {
+            refreshSystemGestureExclusion()
+        }
         updateWaveAnimation()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         rebuildPaths(w, h)
-        applySystemGestureExclusion()
+        refreshSystemGestureExclusion()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -252,11 +266,11 @@ class EdgeTriggerView(
     }
 
     private fun applySystemGestureExclusion() {
-        if (width <= 0 || height <= 0) return
-        val clampedH = height.coerceAtMost(maxExclusionHeightPx.coerceAtLeast(1))
+        if (!isAttachedToWindow || width <= 0 || height <= 0) return
+        val clampedH = height.coerceAtMost(maxExclusionHeightPx)
         val topOffset = ((height - clampedH) / 2).coerceAtLeast(0)
-        exclusionRect.set(0, topOffset, width, topOffset + clampedH)
-        systemGestureExclusionRects = listOf(exclusionRect)
+        // Always pass a fresh Rect so ViewRootImpl never treats an in-place mutation as equal
+        systemGestureExclusionRects = listOf(Rect(0, topOffset, width, topOffset + clampedH))
     }
 
     private fun rebuildPaths(w: Int, h: Int) {
@@ -343,31 +357,40 @@ class EdgeTriggerView(
         canvas.drawPath(wavePath, indicatorPaint)
     }
 
+    private fun tryTriggerSwipe(event: MotionEvent) {
+        if (swipeTriggered) return
+        val dx = if (edgeSide == EdgeSide.LEFT) {
+            event.rawX - downRawX
+        } else {
+            downRawX - event.rawX
+        }
+        val dy = abs(event.rawY - downRawY)
+        if (dx >= swipeThresholdPx && dx > dy * 0.85f) {
+            swipeTriggered = true
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            onSwipeInward()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
                 downRawX = event.rawX
                 downRawY = event.rawY
                 swipeTriggered = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!swipeTriggered) {
-                    val dx = if (edgeSide == EdgeSide.LEFT) {
-                        event.rawX - downRawX
-                    } else {
-                        downRawX - event.rawX
-                    }
-                    val dy = abs(event.rawY - downRawY)
-                    if (dx >= swipeThresholdPx && dx > dy * 1.15f) {
-                        swipeTriggered = true
-                        performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                        onSwipeInward()
-                    }
-                }
+                tryTriggerSwipe(event)
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                tryTriggerSwipe(event)
+                swipeTriggered = false
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 swipeTriggered = false
                 return true
             }

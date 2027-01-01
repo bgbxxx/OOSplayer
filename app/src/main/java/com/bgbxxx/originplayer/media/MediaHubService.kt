@@ -5,6 +5,7 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -22,6 +23,7 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +79,7 @@ class MediaHubService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instanceRef = WeakReference(this)
+        _isConnected.value = true
 
         val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
         mediaSessionManager = manager
@@ -87,6 +90,12 @@ class MediaHubService : NotificationListenerService() {
             val current = manager?.getActiveSessions(component).orEmpty()
             syncControllers(current)
         }
+        OverlayHostCoordinator.onMediaServiceConnected(this)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        OverlayHostCoordinator.onConfigurationChanged(newConfig)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -104,11 +113,15 @@ class MediaHubService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        _isConnected.value = false
+        OverlayHostCoordinator.onMediaServiceDisconnected(this)
         cleanupControllers()
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
+        _isConnected.value = false
+        OverlayHostCoordinator.onMediaServiceDisconnected(this)
         cleanupControllers()
         if (instanceRef?.get() === this) instanceRef = null
         super.onDestroy()
@@ -451,6 +464,9 @@ class MediaHubService : NotificationListenerService() {
 
         private var instanceRef: WeakReference<MediaHubService>? = null
         private val appIconCache = LinkedHashMap<String, Drawable>(16, 0.75f, true)
+
+        private val _isConnected = MutableStateFlow(false)
+        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
         private val _sessions = MutableStateFlow<List<MediaSessionSnapshot>>(emptyList())
         val sessions: StateFlow<List<MediaSessionSnapshot>> = _sessions.asStateFlow()

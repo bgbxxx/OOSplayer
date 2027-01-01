@@ -9,35 +9,27 @@ import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
-import com.bgbxxx.originplayer.data.PlayerPrefs
-import com.bgbxxx.originplayer.overlay.OverlayWindowManager
+import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-// Hosts the edge trigger and unified live-blur player overlay
+// Optional Accessibility service: adds keyboard detection, lockscreen overlay & AOSP screen blur
 class EdgeAccessibilityService : AccessibilityService() {
 
-    private var overlayManager: OverlayWindowManager? = null
     private val imeBoundsRect = Rect()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         _isRunning.value = true
-        _isLandscape.value =
-            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         refreshKeyboardVisibility()
-
-        overlayManager?.stop()
-        overlayManager = OverlayWindowManager(this, PlayerPrefs(this)).also { it.start() }
-        OriginPlayerTileService.requestTileRefresh(this)
+        OverlayHostCoordinator.onAccessibilityConnected(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        _isLandscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         refreshKeyboardVisibility()
-        overlayManager?.onConfigurationChanged()
+        OverlayHostCoordinator.onConfigurationChanged(newConfig)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -106,20 +98,15 @@ class EdgeAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        overlayManager?.stop()
-        overlayManager = null
         _isRunning.value = false
         _isKeyboardVisible.value = false
-        OriginPlayerTileService.requestTileRefresh(this)
+        OverlayHostCoordinator.onAccessibilityDisconnected(this)
         super.onDestroy()
     }
 
     companion object {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
-
-        private val _isLandscape = MutableStateFlow(false)
-        val isLandscape: StateFlow<Boolean> = _isLandscape.asStateFlow()
 
         private val _isKeyboardVisible = MutableStateFlow(false)
         val isKeyboardVisible: StateFlow<Boolean> = _isKeyboardVisible.asStateFlow()

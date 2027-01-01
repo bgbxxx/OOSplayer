@@ -9,7 +9,7 @@
     <!-- Quick Settings Tile -->
     <string name="qs_tile_active">Active</string>
     <string name="qs_tile_paused">Paused</string>
-    <string name="qs_tile_disabled">Enable Accessibility</string>
+    <string name="qs_tile_disabled">Grant permissions</string>
 
     <!-- Media fallback -->
     <string name="media_untitled">Untitled</string>
@@ -48,10 +48,10 @@
     <string name="permissions_title">Permissions</string>
     <string name="perm_notification_title">Notification access</string>
     <string name="perm_notification_sub">Read active players, album art, seeking, and likes</string>
-    <string name="perm_a11y_title">Accessibility (Blur &amp; Edge)</string>
-    <string name="perm_a11y_sub">Live blur, edge swipe zone, and keyboard detection</string>
+    <string name="perm_a11y_title">Accessibility (optional)</string>
+    <string name="perm_a11y_sub">Only needed for keyboard hiding, lockscreen overlay &amp; AOSP screen blur</string>
     <string name="perm_overlay_title">Display over other apps</string>
-    <string name="perm_overlay_sub">Keeps volume panel, screenshots &amp; status bar crisp above blur</string>
+    <string name="perm_overlay_sub">Runs edge trigger &amp; player without Accessibility (keeps system UI above blur)</string>
     <string name="perm_battery_title">Background activity</string>
     <string name="perm_battery_sub">Exempt from battery optimization</string>
 
@@ -80,9 +80,10 @@
 
     <!-- Layout & gesture settings -->
     <string name="layout_title">Window size &amp; gesture zone</string>
-    <string name="a11y_rebind_hint">Accessibility is enabled in Settings, but the system hasn\'t started the service — toggle OriginPlayer off and on again in Accessibility.</string>
-    <string name="a11y_enable_hint">Enable \"Accessibility (Blur &amp; Edge)\" above to preview overlays on screen and block the system Back gesture.</string>
-    <string name="status_summary">Strip: %1$s • Keyboard: %2$s • Live blur: %3$s</string>
+    <string name="a11y_rebind_hint">Accessibility is enabled in Settings, but the system hasn\'t started the service — grant \"Notification access\" + \"Display over other apps\" above (no Accessibility needed), or re-toggle Accessibility.</string>
+    <string name="a11y_enable_hint">Grant \"Notification access\" and \"Display over other apps\" above to enable the edge trigger (Accessibility is optional).</string>
+    <string name="status_summary">Mode: A11y • Strip: %1$s • Keyboard: %2$s • Live blur: %3$s</string>
+    <string name="status_summary_no_a11y">Mode: No A11y • Strip: %1$s • Live blur: %2$s</string>
     <string name="status_strip_active">active</string>
     <string name="status_strip_paused">paused</string>
     <string name="status_strip_hidden">hidden</string>
@@ -110,8 +111,9 @@
     <string name="slider_blur_fmt">Live blur strength: %1$d dp</string>
     <string name="slider_blur_off">Live blur strength: off</string>
     <string name="slider_width_fmt">Swipe zone width: %1$d dp</string>
+    <string name="slider_width_hint">If system Back triggers instead, increase width to 26–32 dp</string>
     <string name="slider_height_fmt">Swipe zone height: %1$d dp</string>
-    <string name="slider_height_hint">System Back gesture is blocked inside the zone (Android 200 dp limit)</string>
+    <string name="slider_height_hint">System Back gesture is blocked across the full zone (capped at 196 dp for Android\'s 200 dp limit)</string>
     <string name="slider_offset_fmt">Bottom offset: %1$d dp</string>
 
     <string name="edge_indicator_title">Subtle edge indicator</string>
@@ -128,6 +130,7 @@
     <string name="block_lockscreen_sub">Hide the trigger strip and prevent opening the panel while locked</string>
     <string name="hide_keyboard_title">Hide with keyboard</string>
     <string name="hide_keyboard_sub">Hide the trigger strip and avoid opening while typing</string>
+    <string name="optional_a11y_required_note">Requires optional Accessibility service</string>
     <string name="landscape_title">Landscape mode</string>
     <string name="landscape_sub">Compact side panel in landscape orientation</string>
     <string name="test_overlay_btn">Test live-blur media sheet</string>

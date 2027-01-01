@@ -85,6 +85,7 @@ import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.MediaHubService
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
+import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
 import com.bgbxxx.originplayer.overlay.OverlayPreviewBus
 import com.bgbxxx.originplayer.overlay.OverlayWindowManager
 import com.bgbxxx.originplayer.overlay.PlayerOverlayGeometry
@@ -152,6 +153,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val sessions by MediaHubService.sessions.collectAsStateWithLifecycle()
     val selectedPkg by MediaHubService.selectedPackage.collectAsStateWithLifecycle()
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsStateWithLifecycle()
+    val overlayHostActive by OverlayHostCoordinator.isHostActive.collectAsStateWithLifecycle()
     val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsStateWithLifecycle()
     val triggerAttached by OverlayWindowManager.triggerAttached.collectAsStateWithLifecycle()
     val crossWindowBlurEnabled by OverlayWindowManager.crossWindowBlurEnabled.collectAsStateWithLifecycle()
@@ -195,6 +197,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     permissions = readPermissionState(context)
+                    OverlayHostCoordinator.reconcile(context)
                     themeRefreshTick++
                 }
                 Lifecycle.Event.ON_STOP -> OverlayPreviewBus.clearAllPreviews()
@@ -354,6 +357,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         accent = accent,
                         onAccent = onAccent,
                         cardBg = cardBg,
+                        overlayHostActive = overlayHostActive,
                         a11yRunning = a11yRunning,
                         a11yEnabledInSettings = permissions.accessibilityEnabledInSettings,
                         triggerAttached = triggerAttached,
@@ -867,6 +871,7 @@ private fun LayoutSettingsCard(
     accent: Color,
     onAccent: Color,
     cardBg: Color,
+    overlayHostActive: Boolean,
     a11yRunning: Boolean,
     a11yEnabledInSettings: Boolean,
     triggerAttached: Boolean,
@@ -915,9 +920,9 @@ private fun LayoutSettingsCard(
                 fontWeight = FontWeight.Bold
             )
 
-            if (!a11yRunning) {
+            if (!overlayHostActive) {
                 Text(
-                    text = if (a11yEnabledInSettings) {
+                    text = if (a11yEnabledInSettings && !a11yRunning) {
                         stringResource(R.string.a11y_rebind_hint)
                     } else {
                         stringResource(R.string.a11y_enable_hint)
@@ -931,14 +936,19 @@ private fun LayoutSettingsCard(
                     triggerAttached -> stringResource(R.string.status_strip_active)
                     else -> stringResource(R.string.status_strip_hidden)
                 }
-                val kbText = stringResource(
-                    if (keyboardVisible) R.string.status_kb_open else R.string.status_kb_hidden
-                )
                 val blurText = stringResource(
                     if (crossWindowBlurEnabled) R.string.status_blur_on else R.string.status_blur_off
                 )
+                val statusText = if (a11yRunning) {
+                    val kbText = stringResource(
+                        if (keyboardVisible) R.string.status_kb_open else R.string.status_kb_hidden
+                    )
+                    stringResource(R.string.status_summary, stripText, kbText, blurText)
+                } else {
+                    stringResource(R.string.status_summary_no_a11y, stripText, blurText)
+                }
                 Text(
-                    text = stringResource(R.string.status_summary, stripText, kbText, blurText),
+                    text = statusText,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (settings.overlayPaused) accent else Color(0xFFB5F1CC)
                 )
@@ -1046,7 +1056,7 @@ private fun LayoutSettingsCard(
                 Switch(
                     checked = gestureZonePreviewPinned,
                     onCheckedChange = onGestureZonePreviewToggle,
-                    enabled = a11yRunning,
+                    enabled = overlayHostActive,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = onAccent,
                         checkedTrackColor = accent
@@ -1069,7 +1079,7 @@ private fun LayoutSettingsCard(
                 Switch(
                     checked = windowSizePreviewPinned,
                     onCheckedChange = onWindowSizePreviewToggle,
-                    enabled = a11yRunning,
+                    enabled = overlayHostActive,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = onAccent,
                         checkedTrackColor = accent
@@ -1187,6 +1197,13 @@ private fun LayoutSettingsCard(
                         )
                     }
                 }
+                if (settings.blurFallbackMode == BlurFallbackMode.SCREENSHOT_BLUR && !a11yRunning) {
+                    Text(
+                        text = stringResource(R.string.optional_a11y_required_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent
+                    )
+                }
             }
 
             Column {
@@ -1194,17 +1211,22 @@ private fun LayoutSettingsCard(
                     text = stringResource(R.string.slider_width_fmt, settings.triggerWidthDp),
                     style = MaterialTheme.typography.bodyMedium
                 )
+                Text(
+                    text = stringResource(R.string.slider_width_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Slider(
-                    value = settings.triggerWidthDp.toFloat(),
+                    value = settings.triggerWidthDp.coerceIn(16, 48).toFloat(),
                     onValueChange = { onTriggerWidthChange(it.roundToInt()) },
-                    valueRange = 12f..40f,
+                    valueRange = 16f..48f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
             }
 
             Column {
                 Text(
-                    text = stringResource(R.string.slider_height_fmt, settings.triggerHeightDp),
+                    text = stringResource(R.string.slider_height_fmt, settings.triggerHeightDp.coerceIn(72, 196)),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
@@ -1213,9 +1235,9 @@ private fun LayoutSettingsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = settings.triggerHeightDp.toFloat(),
+                    value = settings.triggerHeightDp.coerceIn(72, 196).toFloat(),
                     onValueChange = { onTriggerHeightChange(it.roundToInt()) },
-                    valueRange = 72f..200f,
+                    valueRange = 72f..196f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
             }
@@ -1353,7 +1375,11 @@ private fun LayoutSettingsCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.hide_keyboard_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        stringResource(R.string.hide_keyboard_sub),
+                        stringResource(R.string.hide_keyboard_sub) + if (!a11yRunning) {
+                            " (" + stringResource(R.string.optional_a11y_required_note) + ")"
+                        } else {
+                            ""
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1392,7 +1418,7 @@ private fun LayoutSettingsCard(
 
             FilledTonalButton(
                 onClick = onTestOverlayClick,
-                enabled = a11yRunning,
+                enabled = overlayHostActive,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
