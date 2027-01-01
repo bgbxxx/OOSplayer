@@ -1,5 +1,6 @@
 package com.bgbxxx.originplayer.overlay
 
+import android.app.ActivityOptions
 import android.app.Dialog
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -1199,7 +1200,12 @@ class OverlayWindowManager(
             )
         }
         val started = runCatching {
-            appContext.startActivity(intent)
+            val opts = ActivityOptions.makeCustomAnimation(
+                appContext,
+                R.anim.origin_no_anim_enter,
+                R.anim.origin_no_anim_enter
+            ).toBundle()
+            appContext.startActivity(intent, opts)
         }.isSuccess
 
         if (!started) {

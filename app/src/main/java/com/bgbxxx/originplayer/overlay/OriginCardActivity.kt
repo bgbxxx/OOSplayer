@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.EdgeSide
 import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerSettings
@@ -136,7 +137,7 @@ class OriginCardActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        disableTransitionAnimations(isOpen = true)
+        registerZeroTransitions()
 
         volumeControlStream = AudioManager.STREAM_MUSIC
         configureWindow()
@@ -164,7 +165,7 @@ class OriginCardActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val payload = OriginCardBridge.consumePending() ?: return
-        disableTransitionAnimations(isOpen = true)
+        registerZeroTransitions()
         bindPayload(payload)
     }
 
@@ -332,23 +333,37 @@ class OriginCardActivity : ComponentActivity() {
         if (id >= 0) cb?.invoke(id)
     }
 
+    private fun registerZeroTransitions() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // On Android 14+, OVERRIDE_TRANSITION_CLOSE must be registered BEFORE finish()
+                // with non-zero @AnimRes; passing 0 falls back to the default launcher close animation.
+                overrideActivityTransition(
+                    OVERRIDE_TRANSITION_OPEN,
+                    R.anim.origin_no_anim_enter,
+                    R.anim.origin_no_anim_enter
+                )
+                overrideActivityTransition(
+                    OVERRIDE_TRANSITION_CLOSE,
+                    R.anim.origin_no_anim_enter,
+                    R.anim.origin_no_anim_exit
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+        }
+    }
+
     private fun finishWithoutAnimation() {
         notifyClosedOnce()
+        overlayView?.alpha = 0f
+        runCatching { window?.setBackgroundBlurRadius(0) }
         if (!isFinishing) {
             finish()
         }
-        disableTransitionAnimations(isOpen = false)
-    }
-
-    private fun disableTransitionAnimations(isOpen: Boolean) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                overrideActivityTransition(
-                    if (isOpen) OVERRIDE_TRANSITION_OPEN else OVERRIDE_TRANSITION_CLOSE,
-                    0,
-                    0
-                )
-            } else {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
                 @Suppress("DEPRECATION")
                 overridePendingTransition(0, 0)
             }
