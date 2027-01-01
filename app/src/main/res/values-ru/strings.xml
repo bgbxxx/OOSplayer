@@ -50,6 +50,8 @@
     <string name="perm_notification_sub">Перехват всех плееров, обложек, перемотки и лайков</string>
     <string name="perm_a11y_title">Спец. возможности (Blur &amp; Edge)</string>
     <string name="perm_a11y_sub">Живой блюр, зона свайпа и отслеживание клавиатуры</string>
+    <string name="perm_overlay_title">Поверх других приложений</string>
+    <string name="perm_overlay_sub">Чтобы громкость, скриншоты и статус-бар были поверх размытия</string>
     <string name="perm_battery_title">Фоновая работа</string>
     <string name="perm_battery_sub">Исключение из энергосбережения</string>
 

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
@@ -678,15 +679,24 @@ class OverlayWindowManager(
             dialog.setContentView(overlay)
 
             val win = dialog.window ?: error("Dialog window is null")
-            win.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+            // TYPE_APPLICATION_OVERLAY sits above all user apps while staying BELOW SystemUI
+            // (volume slider, screenshot preview thumbnail, status bar, notification shade).
+            val useAppOverlayLayer = !keyguardLocked && Settings.canDrawOverlays(service)
+            win.setType(
+                if (useAppOverlayLayer) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            )
             win.setDecorFitsSystemWindows(false)
             win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            // Fullscreen ORIGIN_CARD handles outside taps directly; omitting FLAG_WATCH_OUTSIDE_TOUCH
+            // lets the user drag the volume slider or tap screenshot preview without closing the card.
             win.addFlags(
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                if (isFullscreen) baseFlags
+                else baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             )
             win.setGravity(Gravity.TOP or Gravity.START)
 

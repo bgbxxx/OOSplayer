@@ -116,6 +116,7 @@ private data class PermissionState(
     val notificationAccessGranted: Boolean,
     val accessibilityGranted: Boolean,
     val accessibilityEnabledInSettings: Boolean,
+    val overlayAccessGranted: Boolean,
     val batteryUnrestricted: Boolean
 )
 
@@ -134,6 +135,7 @@ private fun readPermissionState(context: Context): PermissionState {
         notificationAccessGranted = listeners.contains(pkg),
         accessibilityGranted = EdgeAccessibilityService.isRunning.value,
         accessibilityEnabledInSettings = accessibility.contains(pkg),
+        overlayAccessGranted = Settings.canDrawOverlays(context),
         batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(pkg) == true
     )
 }
@@ -280,6 +282,26 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         },
                         onRequestAccessibility = {
                             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onRequestOverlay = {
+                            val opened = runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }.isSuccess
+                            if (!opened) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            }
                         },
                         onRequestBattery = {
                             val opened = runCatching {
@@ -630,6 +652,7 @@ private fun PermissionsSection(
     cardBg: Color,
     onRequestNotification: () -> Unit,
     onRequestAccessibility: () -> Unit,
+    onRequestOverlay: () -> Unit,
     onRequestBattery: () -> Unit
 ) {
     Surface(
@@ -659,6 +682,13 @@ private fun PermissionsSection(
                 granted = state.accessibilityGranted,
                 accent = accent,
                 onClick = onRequestAccessibility
+            )
+            PermissionRow(
+                title = stringResource(R.string.perm_overlay_title),
+                subtitle = stringResource(R.string.perm_overlay_sub),
+                granted = state.overlayAccessGranted,
+                accent = accent,
+                onClick = onRequestOverlay
             )
             PermissionRow(
                 title = stringResource(R.string.perm_battery_title),

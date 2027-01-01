@@ -3,6 +3,8 @@
 
     <!-- Updates open via system browser; no self-install permission -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Allows rendering the player overlay below SystemUI (volume panel, screenshot UI, status bar) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <intent>

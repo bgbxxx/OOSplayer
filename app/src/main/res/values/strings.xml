@@ -50,6 +50,8 @@
     <string name="perm_notification_sub">Read active players, album art, seeking, and likes</string>
     <string name="perm_a11y_title">Accessibility (Blur &amp; Edge)</string>
     <string name="perm_a11y_sub">Live blur, edge swipe zone, and keyboard detection</string>
+    <string name="perm_overlay_title">Display over other apps</string>
+    <string name="perm_overlay_sub">Keeps volume panel, screenshots &amp; status bar crisp above blur</string>
     <string name="perm_battery_title">Background activity</string>
     <string name="perm_battery_sub">Exempt from battery optimization</string>
 
