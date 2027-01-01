@@ -482,6 +482,9 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onBlockOnLockscreenToggle = { enabled ->
                             prefs.update { it.copy(blockOnLockscreen = enabled) }
                         },
+                        onOutsideTouchThroughToggle = { enabled ->
+                            prefs.update { it.copy(allowOutsideTouchThrough = enabled) }
+                        },
                         onHideOnKeyboardToggle = { enabled ->
                             prefs.update { it.copy(hideOnKeyboard = enabled) }
                         },
@@ -1355,6 +1358,7 @@ private fun LayoutSettingsCard(
     onEdgeIndicatorAlphaChange: (Float) -> Unit,
     onEdgeIndicatorWaveToggle: (Boolean) -> Unit,
     onBlockOnLockscreenToggle: (Boolean) -> Unit,
+    onOutsideTouchThroughToggle: (Boolean) -> Unit,
     onHideOnKeyboardToggle: (Boolean) -> Unit,
     onTriggerWidthChange: (Int) -> Unit,
     onTriggerHeightChange: (Int) -> Unit,
@@ -1844,6 +1848,28 @@ private fun LayoutSettingsCard(
                         )
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.outside_touch_title), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(R.string.outside_touch_sub),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.allowOutsideTouchThrough,
+                    onCheckedChange = onOutsideTouchThroughToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = onAccent,
+                        checkedTrackColor = accent
+                    )
+                )
             }
 
             Row(

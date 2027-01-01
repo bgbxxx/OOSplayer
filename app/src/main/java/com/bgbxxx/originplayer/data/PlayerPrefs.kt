@@ -64,6 +64,7 @@ data class PlayerSettings(
     val autoHideSeconds: Int = 0,
     val hideOnKeyboard: Boolean = true,
     val blockOnLockscreen: Boolean = false,
+    val allowOutsideTouchThrough: Boolean = true,
     val overlayPaused: Boolean = false,
     val mediaAppFilterMode: MediaAppFilterMode = MediaAppFilterMode.ALL,
     val filteredMediaPackages: Set<String> = emptySet()
@@ -122,6 +123,7 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_AUTO_HIDE_SECONDS, next.autoHideSeconds)
                 .putBoolean(KEY_HIDE_ON_KEYBOARD, next.hideOnKeyboard)
                 .putBoolean(KEY_BLOCK_ON_LOCKSCREEN, next.blockOnLockscreen)
+                .putBoolean(KEY_ALLOW_OUTSIDE_TOUCH_THROUGH, next.allowOutsideTouchThrough)
                 .putBoolean(KEY_OVERLAY_PAUSED, next.overlayPaused)
                 .putString(KEY_MEDIA_APP_FILTER_MODE, next.mediaAppFilterMode.name)
                 .putStringSet(KEY_FILTERED_MEDIA_PACKAGES, HashSet(next.filteredMediaPackages))
@@ -152,6 +154,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_AUTO_HIDE_SECONDS = "auto_hide_seconds"
         private const val KEY_HIDE_ON_KEYBOARD = "hide_on_keyboard"
         private const val KEY_BLOCK_ON_LOCKSCREEN = "block_on_lockscreen"
+        private const val KEY_ALLOW_OUTSIDE_TOUCH_THROUGH = "allow_outside_touch_through"
         private const val KEY_OVERLAY_PAUSED = "overlay_paused"
         private const val KEY_MEDIA_APP_FILTER_MODE = "media_app_filter_mode"
         private const val KEY_FILTERED_MEDIA_PACKAGES = "filtered_media_packages"
@@ -212,6 +215,7 @@ class PlayerPrefs(context: Context) {
                 autoHideSeconds = prefs.getInt(KEY_AUTO_HIDE_SECONDS, 0),
                 hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true),
                 blockOnLockscreen = prefs.getBoolean(KEY_BLOCK_ON_LOCKSCREEN, false),
+                allowOutsideTouchThrough = prefs.getBoolean(KEY_ALLOW_OUTSIDE_TOUCH_THROUGH, true),
                 overlayPaused = prefs.getBoolean(KEY_OVERLAY_PAUSED, false),
                 mediaAppFilterMode = filterMode,
                 filteredMediaPackages = filteredPkgs

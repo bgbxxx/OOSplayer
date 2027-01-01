@@ -14,6 +14,7 @@ import android.graphics.drawable.ColorDrawable
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -23,10 +24,13 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.BlurFallbackMode
@@ -968,7 +972,10 @@ class OverlayWindowManager(
             outputType = currentOutputType
         )
 
+        val allowOutsideThrough = lastSettings.allowOutsideTouchThrough
+
         runCatching {
+            var registeredBackCallback: OnBackInvokedCallback? = null
             val dialog = object : Dialog(themedContext, R.style.Theme_OriginBlurLayer) {
                 override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                     if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -977,13 +984,58 @@ class OverlayWindowManager(
                         }
                         return true
                     }
+                    // When modal (!allowOutsideThrough) on a floating card, touches outside the card
+                    // arrive as regular ACTION_DOWN outside decor bounds — dismiss & swallow so nothing below is clicked.
+                    if (!isFullscreen && !allowOutsideThrough && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        val decor = window?.decorView
+                        if (decor != null && decor.width > 0 && decor.height > 0 &&
+                            (ev.x < 0f || ev.x > decor.width || ev.y < 0f || ev.y > decor.height)
+                        ) {
+                            if (SystemClock.uptimeMillis() - shownAtMs > 120L) {
+                                overlay.animateDismiss(0f)
+                            }
+                            return true
+                        }
+                    }
                     return super.dispatchTouchEvent(ev)
+                }
+
+                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                    if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                            if (SystemClock.uptimeMillis() - shownAtMs > 120L) {
+                                overlay.animateDismiss(0f)
+                            }
+                        }
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
                 }
             }
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
             dialog.setCancelable(false)
             dialog.setCanceledOnTouchOutside(false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val cb = OnBackInvokedCallback {
+                    if (SystemClock.uptimeMillis() - shownAtMs > 120L) {
+                        overlay.animateDismiss(0f)
+                    }
+                }
+                registeredBackCallback = cb
+                runCatching {
+                    dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        cb
+                    )
+                }
+            }
             dialog.setOnDismissListener {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registeredBackCallback?.let { cb ->
+                        runCatching { dialog.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }
+                    }
+                    registeredBackCallback = null
+                }
                 if (playerDialog === dialog) {
                     playerDialog = null
                     playerOverlayView = null
@@ -1000,15 +1052,23 @@ class OverlayWindowManager(
             val win = dialog.window ?: error("Dialog window is null")
             win.setType(windowType)
             win.setDecorFitsSystemWindows(false)
-            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            win.volumeControlStream = AudioManager.STREAM_MUSIC
+            win.clearFlags(
+                WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            )
+            // Keep window focusable (with FLAG_ALT_FOCUSABLE_IM) so system Back gesture always closes the player
+            var windowFlags = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-            win.addFlags(
-                if (isFullscreen) baseFlags
-                else baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-            )
+            if (!isFullscreen) {
+                windowFlags = windowFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                if (allowOutsideThrough) {
+                    windowFlags = windowFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                }
+            }
+            win.addFlags(windowFlags)
             win.setGravity(Gravity.TOP or Gravity.START)
 
             if (isFullscreen) {

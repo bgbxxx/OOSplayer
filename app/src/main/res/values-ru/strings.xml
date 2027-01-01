@@ -150,6 +150,8 @@
     <string name="auto_hide_off">Выкл</string>
     <string name="auto_hide_sec_fmt">%1$d с</string>
 
+    <string name="outside_touch_title">Кликабельный экран вне плеера</string>
+    <string name="outside_touch_sub">Передавать нажатия вне плавающей карточки приложению под ней (если выкл — тап только закрывает плеер)</string>
     <string name="block_lockscreen_title">Блокировать на локскрине</string>
     <string name="block_lockscreen_sub">Прятать полоску жеста и запрещать вызов меню на экране блокировки</string>
     <string name="hide_keyboard_title">Скрывать при клавиатуре</string>

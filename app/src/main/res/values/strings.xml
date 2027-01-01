@@ -150,6 +150,8 @@
     <string name="auto_hide_off">Off</string>
     <string name="auto_hide_sec_fmt">%1$ds</string>
 
+    <string name="outside_touch_title">Clickable screen outside player</string>
+    <string name="outside_touch_sub">Pass touches outside the floating card to the app underneath (when off, outside taps only close the player)</string>
     <string name="block_lockscreen_title">Block on lock screen</string>
     <string name="block_lockscreen_sub">Hide the trigger strip and prevent opening the panel while locked</string>
     <string name="hide_keyboard_title">Hide with keyboard</string>

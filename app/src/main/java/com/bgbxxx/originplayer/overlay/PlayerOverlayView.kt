@@ -117,6 +117,11 @@ class PlayerOverlayView(
     private var pendingSeekWasPlaying: Boolean = false
     private var pendingSeekSpeed: Float = 1f
     private var pendingSeekUntilMs: Long = 0L
+    private var holdSeekDirection: Int = 0
+    private var holdSeekStartedElapsedMs: Long = 0L
+    private var holdSeekCurrentMs: Long = 0L
+    private var holdSeekActive: Boolean = false
+    private val miniHoldCancelers = ArrayList<() -> Unit>()
 
     // Standard seek bar (used in COMPACT, ORIGIN_CARD, ARTWORK_GLASS, VINYL)
     private val seekBar = WavySeekBarView(
@@ -458,6 +463,146 @@ class PlayerOverlayView(
         pendingSeekUntilMs = 0L
     }
 
+    private fun cancelAllMiniHoldRunnables() {
+        for (i in 0 until miniHoldCancelers.size) {
+            miniHoldCancelers[i]()
+        }
+    }
+
+    private fun beginButtonHoldSeek(direction: Int): Boolean {
+        val session = currentSession ?: return false
+        val dur = session.durationMs
+        if (dur <= 0L) return false
+        val startPos = session.currentEstimatedPositionMs().let { if (it >= 0L) it else 0L }
+        clearPendingSeek()
+        holdSeekActive = true
+        holdSeekDirection = direction
+        holdSeekStartedElapsedMs = SystemClock.elapsedRealtime()
+        holdSeekCurrentMs = startPos.coerceIn(0L, dur)
+        return true
+    }
+
+    private fun stepButtonHoldSeek() {
+        if (!holdSeekActive) return
+        val session = currentSession ?: return
+        val dur = session.durationMs
+        if (dur <= 0L) return
+        val heldMs = (SystemClock.elapsedRealtime() - holdSeekStartedElapsedMs).coerceAtLeast(0L)
+        val stepMs = when {
+            heldMs >= 3000L -> 10_000L
+            heldMs >= 1500L -> 6_000L
+            else -> 3_000L
+        }
+        holdSeekCurrentMs = (holdSeekCurrentMs + holdSeekDirection * stepMs).coerceIn(0L, dur)
+        val frac = (holdSeekCurrentMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        scrubPreviewFraction = frac
+        posTimeView.text = formatDuration(holdSeekCurrentMs)
+        seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = true)
+        updateMiniProgress(frac)
+    }
+
+    private fun finishButtonHoldSeek(commit: Boolean) {
+        if (!holdSeekActive) return
+        val targetMs = holdSeekCurrentMs
+        holdSeekActive = false
+        holdSeekDirection = 0
+        scrubPreviewFraction = null
+        val session = currentSession
+        val dur = session?.durationMs ?: 0L
+        if (commit && session != null && dur > 0L) {
+            val clampedTarget = targetMs.coerceIn(0L, dur)
+            pendingSeekOriginMs = session.currentEstimatedPositionMs().coerceAtLeast(0L)
+            pendingSeekTargetMs = clampedTarget
+            pendingSeekStartedElapsedMs = SystemClock.elapsedRealtime()
+            pendingSeekWasPlaying = session.isPlaying
+            pendingSeekSpeed = session.playbackSpeed.takeIf { it > 0f } ?: 1f
+            pendingSeekUntilMs = SystemClock.uptimeMillis() + SEEK_HOLD_TIMEOUT_MS
+            posTimeView.text = formatDuration(clampedTarget)
+            val frac = (clampedTarget.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = true)
+            updateMiniProgress(frac)
+            MediaHubService.seekTo(clampedTarget, session.packageName)
+        } else {
+            refreshPlaybackProgress()
+        }
+    }
+
+    private fun attachMiniHoldSeekTouch(
+        view: View,
+        direction: Int,
+        onShortClick: () -> Unit
+    ) {
+        val hitSlop = dp(8f)
+        var touchInside = false
+        var localHold = false
+        val repeatRun = object : Runnable {
+            override fun run() {
+                if (!localHold || !view.isAttachedToWindow) return
+                stepButtonHoldSeek()
+                view.postDelayed(this, 180L)
+            }
+        }
+        val startRun = Runnable {
+            if (!touchInside || !view.isAttachedToWindow) return@Runnable
+            if (beginButtonHoldSeek(direction)) {
+                localHold = true
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                stepButtonHoldSeek()
+                view.postDelayed(repeatRun, 180L)
+            }
+        }
+        val stopHold: (Boolean) -> Unit = { commit ->
+            view.removeCallbacks(startRun)
+            view.removeCallbacks(repeatRun)
+            if (localHold) {
+                localHold = false
+                finishButtonHoldSeek(commit)
+            }
+        }
+        miniHoldCancelers.add { stopHold(false) }
+
+        view.setOnTouchListener { v, ev ->
+            val inside = ev.x >= -hitSlop && ev.x <= v.width + hitSlop &&
+                ev.y >= -hitSlop && ev.y <= v.height + hitSlop
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchInside = true
+                    stopHold(false)
+                    v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(80L).start()
+                    v.postDelayed(startRun, 360L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (touchInside && !inside) {
+                        touchInside = false
+                        stopHold(true)
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val wasHold = localHold
+                    val doClick = !wasHold && touchInside && inside
+                    touchInside = false
+                    stopHold(true)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    if (doClick) {
+                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onShortClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    touchInside = false
+                    stopHold(false)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         syncPositionTicker()
@@ -483,6 +628,8 @@ class PlayerOverlayView(
         snapBackAnimator = null
         cardBgColorAnimator?.cancel()
         cardBgColorAnimator = null
+        cancelAllMiniHoldRunnables()
+        finishButtonHoldSeek(commit = false)
         dismissCancelledByDetach = true
         dismissAnimator?.cancel()
         dismissAnimator = null
@@ -712,6 +859,8 @@ class PlayerOverlayView(
         isDismissing = true
         draggingCard = false
         downOutsideCard = false
+        cancelAllMiniHoldRunnables()
+        finishButtonHoldSeek(commit = false)
         buttonGroup.clearPressedButton()
         removeCallbacks(startEnterRunnable)
         enterAnimator?.cancel()
@@ -885,7 +1034,10 @@ class PlayerOverlayView(
         buttonGroup.iconOnlyMode = isOrigin
         prevBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
-            iconRes = R.drawable.ic_md3_skip_previous
+            iconRes = R.drawable.ic_md3_skip_previous,
+            onHoldStart = { beginButtonHoldSeek(-1) },
+            onHoldTick = { stepButtonHoldSeek() },
+            onHoldEnd = { commit -> finishButtonHoldSeek(commit) }
         ) {
             MediaHubService.skipPrevious(currentSession?.packageName)
         }
@@ -899,7 +1051,10 @@ class PlayerOverlayView(
 
         nextBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
-            iconRes = R.drawable.ic_md3_skip_next
+            iconRes = R.drawable.ic_md3_skip_next,
+            onHoldStart = { beginButtonHoldSeek(+1) },
+            onHoldTick = { stepButtonHoldSeek() },
+            onHoldEnd = { commit -> finishButtonHoldSeek(commit) }
         ) {
             MediaHubService.skipNext(currentSession?.packageName)
         }
@@ -1459,10 +1614,9 @@ class PlayerOverlayView(
             background = miniPrevBg
             setImageResource(R.drawable.ic_md3_skip_previous)
             contentDescription = context.getString(R.string.cd_previous)
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                MediaHubService.skipPrevious(currentSession?.packageName)
-            }
+        }
+        attachMiniHoldSeekTouch(prevIv, direction = -1) {
+            MediaHubService.skipPrevious(currentSession?.packageName)
         }
         val playIv = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -1479,10 +1633,9 @@ class PlayerOverlayView(
             background = miniNextBg
             setImageResource(R.drawable.ic_md3_skip_next)
             contentDescription = context.getString(R.string.cd_next)
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                MediaHubService.skipNext(currentSession?.packageName)
-            }
+        }
+        attachMiniHoldSeekTouch(nextIv, direction = +1) {
+            MediaHubService.skipNext(currentSession?.packageName)
         }
         miniPrevBtn = prevIv
         miniPlayBtn = playIv
@@ -2023,6 +2176,7 @@ class PlayerOverlayView(
     }
 
     private fun refreshPlaybackProgress() {
+        if (holdSeekActive) return
         val session = currentSession
         if (session == null) {
             posTimeView.text = "0:00"

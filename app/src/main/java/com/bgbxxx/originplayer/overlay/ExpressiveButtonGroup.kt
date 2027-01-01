@@ -74,6 +74,7 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
 
     private val weightSprings = ArrayList<SpringAnimation>()
     private val pressSprings = ArrayList<SpringAnimation>()
+    private val activeHoldCancelers = ArrayList<() -> Unit>()
 
     init {
         clipChildren = false
@@ -83,6 +84,9 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     fun addExpressiveButton(
         baseWeight: Float,
         @DrawableRes iconRes: Int,
+        onHoldStart: (() -> Boolean)? = null,
+        onHoldTick: (() -> Unit)? = null,
+        onHoldEnd: ((committed: Boolean) -> Unit)? = null,
         onClick: () -> Unit
     ): ExpressiveButton {
         val btn = ExpressiveButton(context, baseWeight)
@@ -131,25 +135,61 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
         pressSprings.add(pressSpring)
 
         var touchInside = false
+        var holdActive = false
+        val holdRepeatRunnable = object : Runnable {
+            override fun run() {
+                if (!holdActive || !btn.isAttachedToWindow) return
+                onHoldTick?.invoke()
+                btn.postDelayed(this, HOLD_REPEAT_INTERVAL_MS)
+            }
+        }
+        val holdStartRunnable = Runnable {
+            if (!touchInside || !btn.isAttachedToWindow || onHoldStart == null) return@Runnable
+            if (onHoldStart()) {
+                holdActive = true
+                btn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onHoldTick?.invoke()
+                btn.postDelayed(holdRepeatRunnable, HOLD_REPEAT_INTERVAL_MS)
+            }
+        }
+        val cancelHold: (Boolean) -> Unit = { commit ->
+            btn.removeCallbacks(holdStartRunnable)
+            btn.removeCallbacks(holdRepeatRunnable)
+            if (holdActive) {
+                holdActive = false
+                onHoldEnd?.invoke(commit)
+            }
+        }
+        if (onHoldStart != null) {
+            activeHoldCancelers.add { cancelHold(false) }
+        }
+
         btn.setOnTouchListener { v, event ->
             val inside = event.x >= -touchHitSlopPx && event.x <= v.width + touchHitSlopPx &&
                 event.y >= -touchHitSlopPx && event.y <= v.height + touchHitSlopPx
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchInside = true
+                    cancelHold(false)
                     setPressedButton(index)
+                    if (onHoldStart != null) {
+                        v.postDelayed(holdStartRunnable, HOLD_TRIGGER_DELAY_MS)
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (touchInside && !inside) {
                         touchInside = false
+                        cancelHold(true)
                         clearPressedButton()
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val shouldClick = touchInside && inside
+                    val wasHolding = holdActive
+                    val shouldClick = !wasHolding && touchInside && inside
                     touchInside = false
+                    cancelHold(true)
                     clearPressedButton()
                     if (shouldClick) {
                         v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -159,6 +199,7 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     touchInside = false
+                    cancelHold(false)
                     clearPressedButton()
                     true
                 }
@@ -306,6 +347,7 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun onDetachedFromWindow() {
+        for (i in 0 until activeHoldCancelers.size) activeHoldCancelers[i]()
         for (i in 0 until weightSprings.size) weightSprings[i].cancel()
         for (i in 0 until pressSprings.size) pressSprings[i].cancel()
         super.onDetachedFromWindow()
@@ -316,5 +358,7 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
 
     companion object {
         private const val SPRING_SCALE = 1000f
+        private const val HOLD_TRIGGER_DELAY_MS = 360L
+        private const val HOLD_REPEAT_INTERVAL_MS = 180L
     }
 }
