@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -105,6 +106,8 @@ class PlayerOverlayView(
     private val playerSwitchBadgeBg = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
 
     private var scrubPreviewFraction: Float? = null
+    private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekUntilMs: Long = 0L
 
     // Standard seek bar (used in COMPACT, ORIGIN_CARD, ARTWORK_GLASS, VINYL)
     private val seekBar = WavySeekBarView(
@@ -122,7 +125,11 @@ class PlayerOverlayView(
             scrubPreviewFraction = null
             val dur = currentSession?.durationMs ?: 0L
             if (dur > 0L) {
-                MediaHubService.seekTo((dur * fraction).toLong(), currentSession?.packageName)
+                val targetMs = (dur * fraction).toLong().coerceIn(0L, dur)
+                pendingSeekTargetMs = targetMs
+                pendingSeekUntilMs = SystemClock.uptimeMillis() + 900L
+                posTimeView.text = formatDuration(targetMs)
+                MediaHubService.seekTo(targetMs, currentSession?.packageName)
             }
         }
     )
@@ -383,6 +390,9 @@ class PlayerOverlayView(
         fullscreenBackdrop.clear()
         lastDisplayedArtBitmap = null
         lastDisplayedArtIdentity = 0L
+        scrubPreviewFraction = null
+        pendingSeekTargetMs = null
+        pendingSeekUntilMs = 0L
         currentSession = null
     }
 
@@ -1239,9 +1249,22 @@ class PlayerOverlayView(
         outputType: AudioOutputType = currentOutputType,
         systemBlurEnabled: Boolean = liveBlurActive
     ) {
+        val prevSession = currentSession
         val scaleChanged = !layoutInitialized || currentSettings.scaleFactor != settings.scaleFactor
-        val playingChanged = currentSession?.isPlaying != session?.isPlaying
+        val playingChanged = prevSession?.isPlaying != session?.isPlaying
         val autoHideChanged = currentSettings.autoHideSeconds != settings.autoHideSeconds
+
+        if (pendingSeekTargetMs != null && (
+                session == null ||
+                prevSession?.packageName != session.packageName ||
+                prevSession?.title != session.title ||
+                prevSession?.lastPositionUpdateMs != session.lastPositionUpdateMs ||
+                prevSession?.positionMs != session.positionMs
+            )
+        ) {
+            pendingSeekTargetMs = null
+            pendingSeekUntilMs = 0L
+        }
 
         currentSettings = settings
         currentSession = session
@@ -1685,14 +1708,20 @@ class PlayerOverlayView(
         }
         val pos = session.currentEstimatedPositionMs()
         val dur = session.durationMs
+        val pendingPos = pendingSeekTargetMs?.takeIf { SystemClock.uptimeMillis() < pendingSeekUntilMs }
+        if (pendingPos == null && pendingSeekTargetMs != null) {
+            pendingSeekTargetMs = null
+            pendingSeekUntilMs = 0L
+        }
+        val effectivePos = pendingPos ?: pos
         val displayedPos = if (dur > 0L) {
-            scrubPreviewFraction?.let { (dur * it).toLong() } ?: pos
+            scrubPreviewFraction?.let { (dur * it).toLong() } ?: effectivePos
         } else {
-            pos
+            effectivePos
         }
         posTimeView.text = formatDuration(displayedPos)
         durTimeView.text = if (dur > 0L) formatDuration(dur) else "--:--"
-        val frac = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        val frac = if (dur > 0L) (effectivePos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
         seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = dur > 0L)
         updateMiniProgress(frac)
     }

@@ -242,12 +242,12 @@ class WavySeekBarView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                progressFraction = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
+                val committed = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
+                progressFraction = committed
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
-                onScrubPreview?.invoke(null)
                 invalidate()
-                onSeekCommitted(progressFraction)
+                onSeekCommitted(committed)
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
