@@ -107,6 +107,10 @@ class PlayerOverlayView(
 
     private var scrubPreviewFraction: Float? = null
     private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekOriginMs: Long = 0L
+    private var pendingSeekStartedElapsedMs: Long = 0L
+    private var pendingSeekWasPlaying: Boolean = false
+    private var pendingSeekSpeed: Float = 1f
     private var pendingSeekUntilMs: Long = 0L
 
     // Standard seek bar (used in COMPACT, ORIGIN_CARD, ARTWORK_GLASS, VINYL)
@@ -114,6 +118,9 @@ class PlayerOverlayView(
         context = context,
         onScrubPreview = { previewFrac ->
             scrubPreviewFraction = previewFrac
+            if (previewFrac != null) {
+                clearPendingSeek()
+            }
             val dur = currentSession?.durationMs ?: 0L
             if (previewFrac != null && dur > 0L) {
                 posTimeView.text = formatDuration((dur * previewFrac).toLong())
@@ -123,13 +130,18 @@ class PlayerOverlayView(
         },
         onSeekCommitted = { fraction ->
             scrubPreviewFraction = null
-            val dur = currentSession?.durationMs ?: 0L
-            if (dur > 0L) {
+            val session = currentSession
+            val dur = session?.durationMs ?: 0L
+            if (session != null && dur > 0L) {
                 val targetMs = (dur * fraction).toLong().coerceIn(0L, dur)
+                pendingSeekOriginMs = session.currentEstimatedPositionMs()
                 pendingSeekTargetMs = targetMs
-                pendingSeekUntilMs = SystemClock.uptimeMillis() + 900L
+                pendingSeekStartedElapsedMs = SystemClock.elapsedRealtime()
+                pendingSeekWasPlaying = session.isPlaying
+                pendingSeekSpeed = session.playbackSpeed.takeIf { it > 0f } ?: 1f
+                pendingSeekUntilMs = SystemClock.uptimeMillis() + SEEK_HOLD_TIMEOUT_MS
                 posTimeView.text = formatDuration(targetMs)
-                MediaHubService.seekTo(targetMs, currentSession?.packageName)
+                MediaHubService.seekTo(targetMs, session.packageName)
             }
         }
     )
@@ -225,7 +237,7 @@ class PlayerOverlayView(
     private val dismissVelocityPxPerSec = dp(320f)
     private val dismissMinDragPx = dp(40f)
 
-    private val startEnterRunnable = Runnable { startFullscreenEnterAnimation() }
+    private val startEnterRunnable = Runnable { startEdgeSlideEnterAnimation() }
 
     private val miniProgressRetryRunnable = Runnable {
         miniProgressPostPending = false
@@ -306,6 +318,10 @@ class PlayerOverlayView(
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
 
+        val initialTravel = resolveDismissTravelPx()
+        currentDragOffsetOutward = initialTravel
+        currentWindowAlpha = if (isFullscreenMode) 0f else 1f
+
         if (isFullscreenMode) {
             fullscreenBackdrop.alpha = 0f
             addView(
@@ -320,10 +336,10 @@ class PlayerOverlayView(
                 topMargin = layoutSpec.cardRect.top.roundToInt()
             }
             cardShell.background = cardBg
-            cardShell.alpha = 0f
-            cardShell.scaleX = 0.91f
-            cardShell.scaleY = 0.91f
-            cardShell.translationX = dp(26f) * outwardSign
+            cardShell.alpha = 1f
+            cardShell.scaleX = 1f
+            cardShell.scaleY = 1f
+            cardShell.translationX = initialTravel * outwardSign
             addView(cardShell, cardLp)
         } else {
             cardShell.background = null
@@ -334,23 +350,30 @@ class PlayerOverlayView(
         }
     }
 
-    private fun startFullscreenEnterAnimation() {
-        if (!isFullscreenMode || !isAttachedToWindow || isDismissing) return
+    private fun startEdgeSlideEnterAnimation() {
+        if (!isAttachedToWindow || isDismissing) return
         enterAnimator?.cancel()
-        val startOffset = dp(26f) * outwardSign
+        val startOffsetOutward = resolveDismissTravelPx()
         val curve = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
         enterAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 280L
+            duration = 320L
             interpolator = curve
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
-                fullscreenBackdrop.alpha = f
-                cardShell.alpha = (f * 1.25f).coerceIn(0f, 1f)
-                val s = 0.91f + 0.09f * f
-                cardShell.scaleX = s
-                cardShell.scaleY = s
-                cardShell.translationX = startOffset * (1f - f)
-                onBlurFractionChanged(f)
+                val offsetOutward = startOffsetOutward * (1f - f)
+                currentDragOffsetOutward = offsetOutward
+                if (isFullscreenMode) {
+                    currentWindowAlpha = f
+                    fullscreenBackdrop.alpha = f
+                    cardShell.alpha = 1f
+                    cardShell.translationX = offsetOutward * outwardSign
+                    onBlurFractionChanged(f)
+                } else {
+                    currentWindowAlpha = 1f
+                    updateFloatingLensOffset(offsetOutward)
+                    onDragChanged(offsetOutward, 1f)
+                    onBlurFractionChanged(f)
+                }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
@@ -361,18 +384,10 @@ class PlayerOverlayView(
         }
     }
 
-    private fun finishEnterAnimationIfRunning() {
+    private fun cancelEnterAnimationForInteraction() {
         val anim = enterAnimator ?: return
         enterAnimator = null
         anim.cancel()
-        fullscreenBackdrop.alpha = 1f
-        cardShell.alpha = 1f
-        cardShell.scaleX = 1f
-        cardShell.scaleY = 1f
-        cardShell.translationX = 0f
-        if (!isDismissing) {
-            onBlurFractionChanged(1f)
-        }
     }
 
     /**
@@ -391,20 +406,25 @@ class PlayerOverlayView(
         lastDisplayedArtBitmap = null
         lastDisplayedArtIdentity = 0L
         scrubPreviewFraction = null
-        pendingSeekTargetMs = null
-        pendingSeekUntilMs = 0L
+        clearPendingSeek()
         currentSession = null
+    }
+
+    private fun clearPendingSeek() {
+        pendingSeekTargetMs = null
+        pendingSeekOriginMs = 0L
+        pendingSeekStartedElapsedMs = 0L
+        pendingSeekWasPlaying = false
+        pendingSeekUntilMs = 0L
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         syncPositionTicker()
         rescheduleAutoHide()
-        updateFloatingLensOffset(0f)
-        if (isFullscreenMode) {
-            removeCallbacks(startEnterRunnable)
-            post(startEnterRunnable)
-        }
+        updateFloatingLensOffset(currentDragOffsetOutward)
+        removeCallbacks(startEnterRunnable)
+        post(startEnterRunnable)
     }
 
     override fun onDetachedFromWindow() {
@@ -503,15 +523,19 @@ class PlayerOverlayView(
     private fun applyDragVisuals(offsetOutward: Float, windowAlpha: Float) {
         currentDragOffsetOutward = offsetOutward
         currentWindowAlpha = windowAlpha
+        val travel = resolveDismissTravelPx().coerceAtLeast(1f)
+        val slideVis = (1f - (offsetOutward / travel).coerceIn(0f, 1f))
+        val blurVis = min(windowAlpha, slideVis).coerceIn(0f, 1f)
         if (isFullscreenMode) {
-            fullscreenBackdrop.alpha = windowAlpha
+            fullscreenBackdrop.alpha = blurVis
             cardShell.translationX = offsetOutward * outwardSign
-            cardShell.alpha = windowAlpha
-            onBlurFractionChanged(windowAlpha)
+            cardShell.alpha = if (windowAlpha <= 0.02f) 0f else (0.35f + 0.65f * windowAlpha).coerceIn(0f, 1f)
+            onBlurFractionChanged(blurVis)
             onDragChanged(0f, windowAlpha)
         } else {
             updateFloatingLensOffset(offsetOutward)
             onDragChanged(offsetOutward, windowAlpha)
+            onBlurFractionChanged(blurVis)
         }
     }
 
@@ -531,9 +555,9 @@ class PlayerOverlayView(
         if (isDismissing) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                finishEnterAnimationIfRunning()
                 snapBackAnimator?.cancel()
                 downOutsideCard = isFullscreenMode && !isPointInsideCardShell(event.x, event.y)
+                if (downOutsideCard) cancelEnterAnimationForInteraction()
                 dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
                 dragStartRawY = event.rawY
                 draggingCard = false
@@ -546,6 +570,10 @@ class PlayerOverlayView(
                 val outwardDx = (event.rawX - dragStartRawX) * outwardSign
                 val dy = abs(event.rawY - dragStartRawY)
                 if (outwardDx > touchSlopPx && outwardDx > dy * 0.85f) {
+                    if (enterAnimator != null) {
+                        cancelEnterAnimationForInteraction()
+                        dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
+                    }
                     buttonGroup.clearPressedButton()
                     draggingCard = true
                     return true
@@ -569,9 +597,9 @@ class PlayerOverlayView(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                finishEnterAnimationIfRunning()
                 snapBackAnimator?.cancel()
                 downOutsideCard = isFullscreenMode && !isPointInsideCardShell(event.x, event.y)
+                if (downOutsideCard) cancelEnterAnimationForInteraction()
                 dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
                 dragStartRawY = event.rawY
                 draggingCard = false
@@ -584,6 +612,10 @@ class PlayerOverlayView(
                 val outwardDx = (event.rawX - dragStartRawX) * outwardSign
                 val dy = abs(event.rawY - dragStartRawY)
                 if (!draggingCard && outwardDx > touchSlopPx && outwardDx > dy * 0.85f) {
+                    if (enterAnimator != null) {
+                        cancelEnterAnimationForInteraction()
+                        dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
+                    }
                     buttonGroup.clearPressedButton()
                     draggingCard = true
                 }
@@ -1254,16 +1286,28 @@ class PlayerOverlayView(
         val playingChanged = prevSession?.isPlaying != session?.isPlaying
         val autoHideChanged = currentSettings.autoHideSeconds != settings.autoHideSeconds
 
-        if (pendingSeekTargetMs != null && (
-                session == null ||
+        val activePendingTarget = pendingSeekTargetMs
+        if (activePendingTarget != null) {
+            val trackChanged = session == null ||
                 prevSession?.packageName != session.packageName ||
-                prevSession?.title != session.title ||
-                prevSession?.lastPositionUpdateMs != session.lastPositionUpdateMs ||
-                prevSession?.positionMs != session.positionMs
-            )
-        ) {
-            pendingSeekTargetMs = null
-            pendingSeekUntilMs = 0L
+                prevSession?.title != session.title
+            if (trackChanged) {
+                clearPendingSeek()
+            } else if (session != null) {
+                val reportedPos = session.currentEstimatedPositionMs()
+                val distToTarget = abs(reportedPos - activePendingTarget)
+                val distToOrigin = abs(reportedPos - pendingSeekOriginMs)
+                val seekDelta = abs(activePendingTarget - pendingSeekOriginMs)
+                val freshUpdate = session.lastPositionUpdateMs >= pendingSeekStartedElapsedMs - 50L
+                val elapsedSinceSeek = SystemClock.elapsedRealtime() - pendingSeekStartedElapsedMs
+                val arrivedAtTarget = freshUpdate && distToTarget <= SEEK_ARRIVAL_TOLERANCE_MS && (
+                    (seekDelta >= 2500L && distToTarget < distToOrigin) ||
+                    (seekDelta < 2500L && elapsedSinceSeek >= 220L)
+                )
+                if (arrivedAtTarget) {
+                    clearPendingSeek()
+                }
+            }
         }
 
         currentSettings = settings
@@ -1708,12 +1752,20 @@ class PlayerOverlayView(
         }
         val pos = session.currentEstimatedPositionMs()
         val dur = session.durationMs
-        val pendingPos = pendingSeekTargetMs?.takeIf { SystemClock.uptimeMillis() < pendingSeekUntilMs }
-        if (pendingPos == null && pendingSeekTargetMs != null) {
-            pendingSeekTargetMs = null
-            pendingSeekUntilMs = 0L
+        val pendingTarget = pendingSeekTargetMs?.takeIf { SystemClock.uptimeMillis() < pendingSeekUntilMs }
+        if (pendingTarget == null && pendingSeekTargetMs != null) {
+            clearPendingSeek()
         }
-        val effectivePos = pendingPos ?: pos
+        val projectedPendingPos = pendingTarget?.let { target ->
+            val elapsed = (SystemClock.elapsedRealtime() - pendingSeekStartedElapsedMs).coerceAtLeast(0L)
+            val projected = if (pendingSeekWasPlaying) {
+                target + (elapsed * pendingSeekSpeed).toLong()
+            } else {
+                target
+            }
+            if (dur > 0L) projected.coerceIn(0L, dur) else projected.coerceAtLeast(0L)
+        }
+        val effectivePos = projectedPendingPos ?: pos
         val displayedPos = if (dur > 0L) {
             scrubPreviewFraction?.let { (dur * it).toLong() } ?: effectivePos
         } else {
@@ -1722,7 +1774,8 @@ class PlayerOverlayView(
         posTimeView.text = formatDuration(displayedPos)
         durTimeView.text = if (dur > 0L) formatDuration(dur) else "--:--"
         val frac = if (dur > 0L) (effectivePos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
-        seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = dur > 0L)
+        val effectivePlaying = if (pendingTarget != null) (pendingSeekWasPlaying || session.isPlaying) else session.isPlaying
+        seekBar.setPlaybackState(frac, playing = effectivePlaying, canSeek = dur > 0L)
         updateMiniProgress(frac)
     }
 
@@ -1831,8 +1884,8 @@ class PlayerOverlayView(
         artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
 
         (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            height = dp(24f * scale).roundToInt().coerceAtLeast(dp(20f).roundToInt())
-            topMargin = dp(10f * scale).roundToInt()
+            height = dp(30f * scale).roundToInt().coerceAtLeast(dp(26f).roundToInt())
+            topMargin = dp(7f * scale).roundToInt()
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
@@ -1852,8 +1905,8 @@ class PlayerOverlayView(
         (artistView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(2f * scale).roundToInt()
 
         (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            height = dp(24f * scale).roundToInt().coerceAtLeast(dp(20f).roundToInt())
-            topMargin = dp(10f * scale).roundToInt()
+            height = dp(30f * scale).roundToInt().coerceAtLeast(dp(26f).roundToInt())
+            topMargin = dp(7f * scale).roundToInt()
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
@@ -1878,8 +1931,8 @@ class PlayerOverlayView(
         artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
 
         (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            height = dp(22f * scale).roundToInt().coerceAtLeast(dp(18f).roundToInt())
-            topMargin = dp(8f * scale).roundToInt()
+            height = dp(28f * scale).roundToInt().coerceAtLeast(dp(24f).roundToInt())
+            topMargin = dp(5f * scale).roundToInt()
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
@@ -1924,8 +1977,8 @@ class PlayerOverlayView(
         (artistView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(2f * scale).roundToInt()
 
         (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            height = dp(24f * scale).roundToInt().coerceAtLeast(dp(20f).roundToInt())
-            topMargin = dp(8f * scale).roundToInt()
+            height = dp(34f * scale).roundToInt().coerceAtLeast(dp(28f).roundToInt())
+            topMargin = dp(3f * scale).roundToInt()
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
@@ -1999,6 +2052,8 @@ class PlayerOverlayView(
 
     companion object {
         private const val OPTIMISTIC_LIKE_TIMEOUT_MS = 4500L
+        private const val SEEK_HOLD_TIMEOUT_MS = 1600L
+        private const val SEEK_ARRIVAL_TOLERANCE_MS = 2200L
         private const val VELOCITY_RING_SIZE = 8
     }
 }

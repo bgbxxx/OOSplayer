@@ -141,6 +141,7 @@ class OverlayWindowManager(
     private var lastAppliedDragX: Int = Int.MIN_VALUE
     private var lastAppliedDragAlpha: Float = -1f
     private var lastAppliedBlurPx: Int = -1
+    private var lastDialogBlurFraction: Float = 0f
 
     private var lastOpenSeq = OverlayPreviewBus.state.value.openPlayerSeq
     private var lastSettings: PlayerSettings = prefs.read()
@@ -439,10 +440,8 @@ class OverlayWindowManager(
             val targetBlurPx = computeTargetBlurPx()
             val systemBlurEnabled = _crossWindowBlurEnabled.value
             val liveBlurActive = systemBlurEnabled && targetBlurPx > 0
-            playerDialog?.window?.let { win ->
-                if (playerCardStyle != PlayerCardStyle.ORIGIN_CARD) {
-                    runCatching { win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0) }
-                }
+            if (playerDialog != null) {
+                updatePlayerWindowBlurFraction(lastDialogBlurFraction)
             }
             playerOverlayView?.bindState(
                 settings = lastSettings,
@@ -983,9 +982,17 @@ class OverlayWindowManager(
             } else {
                 win.setBackgroundDrawable(overlay.windowBackgroundDrawable)
             }
-            val initialBlurPx = if (liveBlurActive && !isFullscreen) targetBlurPx else 0
-            lastAppliedBlurPx = initialBlurPx
-            win.setBackgroundBlurRadius(initialBlurPx)
+            // Start blur at 0 and slide window out from behind the active edge via VSYNC enter animator
+            lastDialogBlurFraction = 0f
+            lastAppliedBlurPx = 0
+            win.setBackgroundBlurRadius(0)
+
+            val startTravelInt = dismissTravelPx.roundToInt().coerceAtLeast(cardW)
+            val startOffscreenX = if (isFullscreen) 0 else if (edgeSide == EdgeSide.LEFT) {
+                baseX - startTravelInt
+            } else {
+                baseX + startTravelInt
+            }
 
             win.attributes = win.attributes.apply {
                 if (isFullscreen) {
@@ -993,18 +1000,13 @@ class OverlayWindowManager(
                     y = 0
                     width = WindowManager.LayoutParams.MATCH_PARENT
                     height = WindowManager.LayoutParams.MATCH_PARENT
-                    windowAnimations = R.style.OriginBlurWindowAnimCenter
                 } else {
-                    x = baseX
+                    x = startOffscreenX
                     y = baseY
                     width = cardW
                     height = cardH
-                    windowAnimations = if (edgeSide == EdgeSide.LEFT) {
-                        R.style.OriginBlurWindowAnimLeft
-                    } else {
-                        R.style.OriginBlurWindowAnim
-                    }
                 }
+                windowAnimations = R.style.OriginBlurWindowAnimCenter
                 alpha = 1f
                 dimAmount = 0f
                 format = PixelFormat.TRANSLUCENT
@@ -1017,7 +1019,7 @@ class OverlayWindowManager(
             playerCardStyle = cardStyle
             playerEdgeSide = edgeSide
             playerBaseX = if (isFullscreen) 0 else baseX
-            lastAppliedDragX = playerBaseX
+            lastAppliedDragX = startOffscreenX
             lastAppliedDragAlpha = 1f
             playerDialog = dialog
             playerOverlayView = overlay
@@ -1037,9 +1039,11 @@ class OverlayWindowManager(
     }
 
     private fun updatePlayerWindowBlurFraction(fraction: Float) {
+        val clampedFrac = fraction.coerceIn(0f, 1f)
+        lastDialogBlurFraction = clampedFrac
         val win = playerDialog?.window ?: return
         val target = if (_crossWindowBlurEnabled.value) computeTargetBlurPx() else 0
-        val nextBlur = (target * fraction.coerceIn(0f, 1f)).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
+        val nextBlur = (target * clampedFrac).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
         if (nextBlur == lastAppliedBlurPx) return
         lastAppliedBlurPx = nextBlur
         runCatching { win.setBackgroundBlurRadius(nextBlur) }

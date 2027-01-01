@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -230,12 +231,14 @@ class WavySeekBarView(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 isDragging = true
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 progressFraction = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
                 onScrubPreview?.invoke(progressFraction)
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
                 progressFraction = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
                 onScrubPreview?.invoke(progressFraction)
                 invalidate()
