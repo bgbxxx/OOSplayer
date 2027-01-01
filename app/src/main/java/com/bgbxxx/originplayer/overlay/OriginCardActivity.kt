@@ -9,6 +9,7 @@ import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -134,6 +135,7 @@ class OriginCardActivity : ComponentActivity() {
     private var targetBlurPx: Int = 0
     private var lastAppliedBlurPx: Int = -1
     private var lastBlurFraction: Float = 0f
+    private var lastBlurUpdateMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -258,7 +260,13 @@ class OriginCardActivity : ComponentActivity() {
         val maxBlur = if (liveBlurActive) targetBlurPx else 0
         val nextBlur = (maxBlur * clampedFrac).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
         if (nextBlur == lastAppliedBlurPx) return
+        val isEndpoint = clampedFrac <= 0.01f || clampedFrac >= 0.99f || nextBlur == 0 || nextBlur == maxBlur
+        val now = SystemClock.uptimeMillis()
+        if (!isEndpoint && (kotlin.math.abs(nextBlur - lastAppliedBlurPx) < BLUR_STEP_PX || (now - lastBlurUpdateMs) < BLUR_MIN_INTERVAL_MS)) {
+            return
+        }
         lastAppliedBlurPx = nextBlur
+        lastBlurUpdateMs = now
         runCatching { win.setBackgroundBlurRadius(nextBlur) }
     }
 
@@ -372,5 +380,7 @@ class OriginCardActivity : ComponentActivity() {
 
     companion object {
         private const val MAX_BLUR_RADIUS_PX = 140
+        private const val BLUR_STEP_PX = 3
+        private const val BLUR_MIN_INTERVAL_MS = 16L
     }
 }

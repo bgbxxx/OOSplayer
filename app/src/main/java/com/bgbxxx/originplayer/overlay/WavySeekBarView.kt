@@ -51,6 +51,7 @@ class WavySeekBarView(
     private var isDragging: Boolean = false
     private var seekEnabled: Boolean = true
     private var windowVisible: Boolean = true
+    private var externalAnimationPaused: Boolean = false
 
     private var phaseRad: Float = 0f
     private var ampFactor: Float = 0f
@@ -143,8 +144,14 @@ class WavySeekBarView(
         }
     }
 
+    fun setExternalAnimationPaused(paused: Boolean) {
+        if (externalAnimationPaused == paused) return
+        externalAnimationPaused = paused
+        updateWaveLoop()
+    }
+
     private fun updateWaveLoop() {
-        val shouldRun = !flatOriginStyle && isPlaying && isAttachedToWindow && windowVisible
+        val shouldRun = !flatOriginStyle && !externalAnimationPaused && isPlaying && isAttachedToWindow && windowVisible
         if (shouldRun) {
             if (waveAnimator == null) {
                 val twoPi = (PI * 2.0).toFloat()

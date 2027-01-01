@@ -150,6 +150,7 @@ class OverlayWindowManager(
     private var lastAppliedDragAlpha: Float = -1f
     private var lastAppliedBlurPx: Int = -1
     private var lastDialogBlurFraction: Float = 0f
+    private var lastDialogBlurUpdateMs: Long = 0L
 
     private var lastOpenSeq = OverlayPreviewBus.state.value.openPlayerSeq
     private var lastSettings: PlayerSettings = prefs.read()
@@ -303,9 +304,10 @@ class OverlayWindowManager(
             appOverlayWm.removeCrossWindowBlurEnabledListener(blurEnabledListener)
         }
         scope.cancel()
+        EdgeAccessibilityService.setOverlayActive(false)
         dismissPlayerOverlay(reapply = false)
-        removeSizePreview()
-        removeEdgeTrigger()
+        removeSizePreview(immediate = true)
+        removeEdgeTrigger(immediate = true)
         _triggerAttached.value = false
     }
 
@@ -493,6 +495,7 @@ class OverlayWindowManager(
                 )
             }
         }
+        EdgeAccessibilityService.setOverlayActive(playerOpen)
         _triggerAttached.value = edgeTriggerView != null
 
         mainHandler.removeCallbacks(refreshPreviewRunnable)
@@ -712,7 +715,7 @@ class OverlayWindowManager(
         }
     }
 
-    private fun removeEdgeTrigger() {
+    private fun removeEdgeTrigger(immediate: Boolean = false) {
         triggerPassThroughDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
         triggerPassThroughDispatchRunnable = null
         triggerPassThroughRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -726,7 +729,10 @@ class OverlayWindowManager(
         lastTriggerBottomOffsetPx = -1
         lastTriggerEdgeSide = null
         lastTriggerWindowType = -1
-        runCatching { wmForWindowType(prevType).removeViewImmediate(view) }
+        runCatching {
+            val wm = wmForWindowType(prevType)
+            if (immediate) wm.removeViewImmediate(view) else wm.removeView(view)
+        }
     }
 
     private fun ensureSizePreviewAttached(
@@ -792,12 +798,15 @@ class OverlayWindowManager(
         }
     }
 
-    private fun removeSizePreview() {
+    private fun removeSizePreview(immediate: Boolean = false) {
         val view = sizePreviewView ?: return
         val prevType = lastSizePreviewWindowType
         sizePreviewView = null
         lastSizePreviewWindowType = -1
-        runCatching { wmForWindowType(prevType).removeViewImmediate(view) }
+        runCatching {
+            val wm = wmForWindowType(prevType)
+            if (immediate) wm.removeViewImmediate(view) else wm.removeView(view)
+        }
     }
 
     private fun recycleActiveScreenshot() {
@@ -827,6 +836,7 @@ class OverlayWindowManager(
             if (!mediaAllowed) return
         }
 
+        EdgeAccessibilityService.setOverlayActive(true)
         removeSizePreview()
         removeEdgeTrigger()
 
@@ -1044,6 +1054,7 @@ class OverlayWindowManager(
                     unregisterAudioCallback()
                     overlay.clearBackdrops()
                     recycleActiveScreenshot()
+                    EdgeAccessibilityService.setOverlayActive(false)
                     applyAllOverlays()
                 }
             }
@@ -1128,6 +1139,7 @@ class OverlayWindowManager(
             overlay.clearBackdrops()
             runCatching { if (screenshotBackdrop != null && !screenshotBackdrop.isRecycled) screenshotBackdrop.recycle() }
             recycleActiveScreenshot()
+            EdgeAccessibilityService.setOverlayActive(false)
             applyAllOverlays()
         }
     }
@@ -1139,7 +1151,13 @@ class OverlayWindowManager(
         val target = if (_crossWindowBlurEnabled.value) computeTargetBlurPx() else 0
         val nextBlur = (target * clampedFrac).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
         if (nextBlur == lastAppliedBlurPx) return
+        val isEndpoint = clampedFrac <= 0.01f || clampedFrac >= 0.99f || nextBlur == 0 || nextBlur == target
+        val now = SystemClock.uptimeMillis()
+        if (!isEndpoint && (abs(nextBlur - lastAppliedBlurPx) < DIALOG_BLUR_STEP_PX || (now - lastDialogBlurUpdateMs) < DIALOG_BLUR_MIN_INTERVAL_MS)) {
+            return
+        }
         lastAppliedBlurPx = nextBlur
+        lastDialogBlurUpdateMs = now
         runCatching { win.setBackgroundBlurRadius(nextBlur) }
     }
 
@@ -1279,6 +1297,7 @@ class OverlayWindowManager(
                         originCardActivityActive = false
                         activeScreenshotBackdrop = null
                         unregisterAudioCallback()
+                        EdgeAccessibilityService.setOverlayActive(false)
                         applyAllOverlays()
                     }
                 }
@@ -1362,6 +1381,7 @@ class OverlayWindowManager(
         }
 
         if (dialog != null || wasActivityActive || wasOpening || hadPendingLaunch) {
+            EdgeAccessibilityService.setOverlayActive(false)
             unregisterAudioCallback()
             if (reapply && !stopped) {
                 applyAllOverlays()
@@ -1393,6 +1413,8 @@ class OverlayWindowManager(
 
     companion object {
         private const val MAX_BLUR_RADIUS_PX = 140
+        private const val DIALOG_BLUR_STEP_PX = 3
+        private const val DIALOG_BLUR_MIN_INTERVAL_MS = 16L
         private const val SCREENSHOT_TIMEOUT_MS = 280L
         private const val ORIGIN_CARD_FALLBACK_MS = 450L
         private const val ORIGIN_CARD_GRACE_MS = 350L

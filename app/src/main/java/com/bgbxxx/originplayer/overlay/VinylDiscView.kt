@@ -31,6 +31,7 @@ class VinylDiscView(context: Context) : FrameLayout(context) {
     private var spinAnimator: ObjectAnimator? = null
     private var playing: Boolean = false
     private var windowVisible: Boolean = true
+    private var externalAnimationPaused: Boolean = false
     private var lastArtIdentity: Long = 0L
 
     init {
@@ -91,9 +92,16 @@ class VinylDiscView(context: Context) : FrameLayout(context) {
         }
     }
 
+    fun setExternalAnimationPaused(paused: Boolean) {
+        if (externalAnimationPaused == paused) return
+        externalAnimationPaused = paused
+        syncSpinAnimator()
+    }
+
     fun setPlaying(isPlaying: Boolean) {
         val actuallySpinning = spinAnimator?.let { it.isRunning && !it.isPaused } == true
-        if (playing == isPlaying && actuallySpinning == (isPlaying && isAttachedToWindow && windowVisible)) {
+        val targetSpinning = isPlaying && isAttachedToWindow && windowVisible && !externalAnimationPaused
+        if (playing == isPlaying && actuallySpinning == targetSpinning) {
             return
         }
         playing = isPlaying
@@ -101,7 +109,7 @@ class VinylDiscView(context: Context) : FrameLayout(context) {
     }
 
     private fun syncSpinAnimator() {
-        val shouldSpin = isAttachedToWindow && windowVisible && playing
+        val shouldSpin = isAttachedToWindow && windowVisible && playing && !externalAnimationPaused
         if (!shouldSpin) {
             if (!isAttachedToWindow) {
                 spinAnimator?.cancel()

@@ -29,7 +29,9 @@ import com.bgbxxx.originplayer.data.MediaAppFilterMode
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
+import com.bgbxxx.originplayer.theme.PlayerThemeResolver
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
@@ -283,6 +285,24 @@ class MediaHubService : NotificationListenerService() {
             // Auto-follow whichever player starts playing when the currently selected one is paused
             _selectedPackage.value = activePlaying.packageName
         }
+
+        prewarmSessionAssets(snapshots)
+    }
+
+    private fun prewarmSessionAssets(snapshots: List<MediaSessionSnapshot>) {
+        if (snapshots.isEmpty()) return
+        val appCtx = applicationContext
+        val targets = snapshots.take(3).map { it.packageName to it.albumArt }
+        runCatching {
+            assetPrewarmExecutor.execute {
+                for ((pkg, art) in targets) {
+                    runCatching { getAppIcon(appCtx, pkg) }
+                    if (art != null && !art.isRecycled) {
+                        runCatching { PlayerThemeResolver.prewarmAlbumArt(art) }
+                    }
+                }
+            }
+        }
     }
 
     private fun resolveAppLabel(packageName: String): String {
@@ -525,6 +545,12 @@ class MediaHubService : NotificationListenerService() {
         )
 
         private const val NOTIF_PUBLISH_DEBOUNCE_MS = 80L
+        private val assetPrewarmExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "OriginPlayer-AssetPrewarm").apply {
+                priority = Thread.NORM_PRIORITY - 1
+                isDaemon = true
+            }
+        }
         private var instanceRef: WeakReference<MediaHubService>? = null
         private val appIconCache = LinkedHashMap<String, Drawable>(16, 0.75f, true)
 

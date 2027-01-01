@@ -26,6 +26,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
@@ -212,6 +213,8 @@ class PlayerOverlayView(
     private var pendingMiniProgressFraction: Float = 0f
     private var cardCornerRadiusPx: Float = -1f
     private var artCornerRadiusPx: Float = -1f
+    private var slideHardwareLayerActive: Boolean = false
+    private var enterPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
 
     private var optimisticLikeTarget: Boolean? = null
     private var optimisticLikeTrackKey: String? = null
@@ -395,9 +398,40 @@ class PlayerOverlayView(
         }
     }
 
+    private fun setSlideHardwareLayerActive(active: Boolean) {
+        if (slideHardwareLayerActive == active) return
+        slideHardwareLayerActive = active
+        if (active) {
+            // Cache cardShell as a single GPU texture & freeze inner animated views so slide runs at locked 120fps
+            cardShell.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            seekBar.setExternalAnimationPaused(true)
+            vinylDiscView?.setExternalAnimationPaused(true)
+            titleView.isSelected = false
+            artistView.isSelected = false
+        } else {
+            cardShell.setLayerType(View.LAYER_TYPE_NONE, null)
+            seekBar.setExternalAnimationPaused(false)
+            vinylDiscView?.setExternalAnimationPaused(false)
+            if (isAttachedToWindow && !isDismissing) {
+                titleView.isSelected = true
+                artistView.isSelected = true
+            }
+        }
+    }
+
+    private fun clearEnterPreDrawListener() {
+        val listener = enterPreDrawListener ?: return
+        enterPreDrawListener = null
+        if (viewTreeObserver.isAlive) {
+            viewTreeObserver.removeOnPreDrawListener(listener)
+        }
+    }
+
     private fun startEdgeSlideEnterAnimation() {
         if (!isAttachedToWindow || isDismissing) return
+        clearEnterPreDrawListener()
         enterAnimator?.cancel()
+        setSlideHardwareLayerActive(true)
         val startOffsetOutward = resolveDismissTravelPx()
         val curve = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
         enterAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -423,6 +457,9 @@ class PlayerOverlayView(
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     enterAnimator = null
+                    if (!isDismissing) {
+                        setSlideHardwareLayerActive(false)
+                    }
                 }
             })
             start()
@@ -430,9 +467,14 @@ class PlayerOverlayView(
     }
 
     private fun cancelEnterAnimationForInteraction() {
+        clearEnterPreDrawListener()
+        removeCallbacks(startEnterRunnable)
         val anim = enterAnimator ?: return
         enterAnimator = null
         anim.cancel()
+        if (!isDismissing) {
+            setSlideHardwareLayerActive(false)
+        }
     }
 
     /**
@@ -608,12 +650,30 @@ class PlayerOverlayView(
         syncPositionTicker()
         rescheduleAutoHide()
         updateFloatingLensOffset(currentDragOffsetOutward)
+        clearEnterPreDrawListener()
         removeCallbacks(startEnterRunnable)
-        post(startEnterRunnable)
+        // Pause inner animations & upload card texture on first offscreen draw before starting the enter clock
+        setSlideHardwareLayerActive(true)
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (viewTreeObserver.isAlive) {
+                    viewTreeObserver.removeOnPreDrawListener(this)
+                }
+                if (enterPreDrawListener === this) {
+                    enterPreDrawListener = null
+                }
+                postOnAnimation(startEnterRunnable)
+                return true
+            }
+        }
+        enterPreDrawListener = listener
+        viewTreeObserver.addOnPreDrawListener(listener)
     }
 
     override fun onDetachedFromWindow() {
+        clearEnterPreDrawListener()
         removeCallbacks(startEnterRunnable)
+        setSlideHardwareLayerActive(false)
         miniProgressTrack?.removeCallbacks(miniProgressRetryRunnable)
         miniProgressPostPending = false
         mainHandler.removeCallbacks(positionTicker)
@@ -862,9 +922,11 @@ class PlayerOverlayView(
         cancelAllMiniHoldRunnables()
         finishButtonHoldSeek(commit = false)
         buttonGroup.clearPressedButton()
+        clearEnterPreDrawListener()
         removeCallbacks(startEnterRunnable)
         enterAnimator?.cancel()
         enterAnimator = null
+        setSlideHardwareLayerActive(true)
         snapBackAnimator?.cancel()
         snapBackAnimator = null
         mainHandler.removeCallbacks(positionTicker)
@@ -2057,11 +2119,11 @@ class PlayerOverlayView(
             }
             if (titleView.text != session.title) {
                 titleView.text = session.title
-                titleView.isSelected = true
+                if (!slideHardwareLayerActive) titleView.isSelected = true
             }
             if (artistView.text != session.artist) {
                 artistView.text = session.artist
-                artistView.isSelected = true
+                if (!slideHardwareLayerActive) artistView.isSelected = true
             }
             likeBtn?.visibility = if (session.hasLikeAction) View.VISIBLE else View.GONE
             updateAlbumArt(session.albumArt)

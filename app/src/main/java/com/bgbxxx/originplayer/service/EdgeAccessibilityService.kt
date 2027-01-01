@@ -48,13 +48,17 @@ class EdgeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        when (event?.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                refreshHomeForegroundState(event.packageName?.toString())
-                scheduleKeyboardRefresh()
-            }
+        val evType = event?.eventType ?: return
+        val evPkg = event.packageName?.toString()
+        // Never trigger Accessibility IPCs on our own overlay/activity opening or while menu is animating
+        if (evPkg == packageName) return
+        if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            updateHomeForegroundFast(evPkg)
+        }
+        if (overlayActive) return
+        when (evType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                refreshHomeForegroundState(null)
                 scheduleKeyboardRefresh()
             }
         }
@@ -199,12 +203,27 @@ class EdgeAccessibilityService : AccessibilityService() {
             .firstOrNull()
     }.getOrNull()
 
-    private fun refreshHomeForegroundState(eventPkg: String?) {
+    private fun updateHomeForegroundFast(eventPkg: String?) {
         val selfPkg = packageName
-        if (!eventPkg.isNullOrBlank() && eventPkg != selfPkg && eventPkg != "com.android.systemui") {
-            lastForegroundAppPackage = eventPkg
+        if (eventPkg.isNullOrBlank() || eventPkg == selfPkg || eventPkg == "com.android.systemui") {
+            return
         }
-        val topPkg = resolveTopApplicationPackageFromWindows() ?: lastForegroundAppPackage
+        lastForegroundAppPackage = eventPkg
+        val onHome = isLauncherPackage(eventPkg)
+        if (_isHomeScreenForeground.value != onHome) {
+            _isHomeScreenForeground.value = onHome
+        }
+    }
+
+    private fun refreshHomeForegroundState(eventPkg: String?) {
+        if (!eventPkg.isNullOrBlank()) {
+            updateHomeForegroundFast(eventPkg)
+            return
+        }
+        val topPkg = lastForegroundAppPackage ?: resolveTopApplicationPackageFromWindows()
+        if (!topPkg.isNullOrBlank()) {
+            lastForegroundAppPackage = topPkg
+        }
         val onHome = isLauncherPackage(topPkg)
         if (_isHomeScreenForeground.value != onHome) {
             _isHomeScreenForeground.value = onHome
@@ -212,8 +231,10 @@ class EdgeAccessibilityService : AccessibilityService() {
     }
 
     fun checkHomeScreenActiveNow(): Boolean {
-        val topPkg = resolveTopApplicationPackageFromWindows() ?: lastForegroundAppPackage
-        val onHome = isLauncherPackage(topPkg)
+        // Zero-IPC fast path: read cached foreground package from TYPE_WINDOW_STATE_CHANGED
+        // instead of dumping AccessibilityNodeInfo view trees on Frame 0.
+        val pkg = lastForegroundAppPackage ?: return _isHomeScreenForeground.value
+        val onHome = isLauncherPackage(pkg)
         if (_isHomeScreenForeground.value != onHome) {
             _isHomeScreenForeground.value = onHome
         }
@@ -224,6 +245,7 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(delayedImeRefresh)
+        overlayActive = false
         if (instanceRef?.get() === this) instanceRef = null
         _isRunning.value = false
         _isKeyboardVisible.value = false
@@ -242,8 +264,23 @@ class EdgeAccessibilityService : AccessibilityService() {
         private val _isKeyboardVisible = MutableStateFlow(false)
         val isKeyboardVisible: StateFlow<Boolean> = _isKeyboardVisible.asStateFlow()
 
+        @Volatile
+        private var overlayActive: Boolean = false
+
         private val _isHomeScreenForeground = MutableStateFlow(false)
         val isHomeScreenForeground: StateFlow<Boolean> = _isHomeScreenForeground.asStateFlow()
+
+        fun setOverlayActive(active: Boolean) {
+            if (overlayActive == active) return
+            overlayActive = active
+            val svc = instanceRef?.get() ?: return
+            if (active) {
+                svc.mainHandler.removeCallbacks(svc.delayedImeRefresh)
+            } else {
+                svc.mainHandler.removeCallbacks(svc.delayedImeRefresh)
+                svc.mainHandler.postDelayed(svc.delayedImeRefresh, IME_ANIMATION_RECHECK_MS)
+            }
+        }
 
         fun isHomeScreenActiveNow(): Boolean {
             return instanceRef?.get()?.checkHomeScreenActiveNow() ?: _isHomeScreenForeground.value

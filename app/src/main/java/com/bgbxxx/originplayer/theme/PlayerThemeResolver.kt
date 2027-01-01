@@ -46,6 +46,15 @@ object PlayerThemeResolver {
         }
     }
 
+    /**
+     * Background-safe cache pre-warmer called from MediaHubService so Frame 0 overlay open
+     * hits the LRU palette cache immediately without blocking the Main Thread.
+     */
+    fun prewarmAlbumArt(bitmap: Bitmap?) {
+        if (bitmap == null || bitmap.isRecycled) return
+        fromAlbumArt(bitmap)
+    }
+
     fun resolve(
         context: Context,
         mode: ColorSourceMode,
