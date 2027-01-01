@@ -345,6 +345,10 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                             prefs.update { it.copy(scaleFactor = v) }
                             OverlayPreviewBus.pulseWindowSize()
                         },
+                        onVerticalPositionChange = { pct ->
+                            prefs.update { it.copy(playerVerticalPositionPct = pct) }
+                            OverlayPreviewBus.pulseWindowSize()
+                        },
                         onBlurRadiusChange = { dp ->
                             prefs.update { it.copy(blurRadiusDp = dp) }
                         },
@@ -833,6 +837,7 @@ private fun LayoutSettingsCard(
     onBlurFallbackModeChange: (BlurFallbackMode) -> Unit,
     onEdgeSideChange: (EdgeSide) -> Unit,
     onScaleChange: (Float) -> Unit,
+    onVerticalPositionChange: (Int) -> Unit,
     onBlurRadiusChange: (Int) -> Unit,
     onAutoHideChange: (Int) -> Unit,
     onLandscapeToggle: (Boolean) -> Unit,
@@ -1043,6 +1048,47 @@ private fun LayoutSettingsCard(
                     value = settings.scaleFactor,
                     onValueChange = { onScaleChange((it * 20f).roundToInt() / 20f) },
                     valueRange = 0.75f..1.25f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            Column {
+                val defaultVertPct = if (settings.cardStyle == PlayerCardStyle.ORIGIN_CARD) 50 else 0
+                val displayVertPct = if (settings.playerVerticalPositionPct in 0..100) {
+                    settings.playerVerticalPositionPct
+                } else {
+                    defaultVertPct
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (settings.playerVerticalPositionPct in 0..100) {
+                            stringResource(R.string.slider_vertical_pos_fmt, settings.playerVerticalPositionPct)
+                        } else {
+                            stringResource(R.string.slider_vertical_pos_auto)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (settings.playerVerticalPositionPct in 0..100) {
+                        Text(
+                            text = stringResource(R.string.slider_vertical_pos_reset),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onVerticalPositionChange(-1) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Slider(
+                    value = displayVertPct.toFloat(),
+                    onValueChange = { onVerticalPositionChange(((it / 5f).roundToInt() * 5).coerceIn(0, 100)) },
+                    valueRange = 0f..100f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
             }

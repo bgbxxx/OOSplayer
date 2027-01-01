@@ -23,6 +23,7 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -62,6 +63,7 @@ class PlayerOverlayView(
     private val dismissTravelPx: Float,
     private val screenshotBackdrop: Bitmap?,
     private val onDragChanged: (offsetOutwardPx: Float, windowAlpha: Float) -> Unit,
+    private val onBlurFractionChanged: (blurFraction: Float) -> Unit,
     private val onDismissStarted: () -> Unit,
     private val onDismissFinished: () -> Unit
 ) : FrameLayout(context) {
@@ -95,6 +97,7 @@ class PlayerOverlayView(
     private var settingsBtn: ImageView? = null
     private val settingsBtnBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private var playerSwitchContainer: FrameLayout? = null
+    private var playerSwitchIconClip: FrameLayout? = null
     private var playerSwitchIcon: ImageView? = null
     private var playerSwitchBadge: TextView? = null
     private val playerSwitchBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
@@ -137,6 +140,7 @@ class PlayerOverlayView(
     private val sourcePillBg = GradientDrawable()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var enterAnimator: ValueAnimator? = null
     private var snapBackAnimator: ValueAnimator? = null
     private var dismissAnimator: ValueAnimator? = null
     private var cardBgColorAnimator: ValueAnimator? = null
@@ -212,13 +216,13 @@ class PlayerOverlayView(
         audioOutputBtn.setImageResource(AudioOutputHelper.iconResFor(currentOutputType))
         audioOutputBtn.setOnClickListener {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            AudioOutputHelper.openOutputSwitcher(context, currentSession?.packageName)
+            if (AudioOutputHelper.openOutputSwitcher(context, currentSession?.packageName)) {
+                animateDismiss(0f)
+            }
         }
         audioOutputBtn.setOnLongClickListener {
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            if (AudioOutputHelper.openBluetoothSettings(context)) {
-                animateDismiss(0f)
-            }
+            AudioOutputHelper.openVolumePanel(context)
             true
         }
     }
@@ -240,6 +244,7 @@ class PlayerOverlayView(
         )
 
         if (isFullscreenMode) {
+            fullscreenBackdrop.alpha = 0f
             addView(
                 fullscreenBackdrop,
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -252,6 +257,10 @@ class PlayerOverlayView(
                 topMargin = layoutSpec.cardRect.top.roundToInt()
             }
             cardShell.background = cardBg
+            cardShell.alpha = 0f
+            cardShell.scaleX = 0.91f
+            cardShell.scaleY = 0.91f
+            cardShell.translationX = dp(26f) * outwardSign
             addView(cardShell, cardLp)
         } else {
             cardShell.background = null
@@ -262,12 +271,53 @@ class PlayerOverlayView(
         }
     }
 
+    private fun startFullscreenEnterAnimation() {
+        if (!isFullscreenMode) return
+        enterAnimator?.cancel()
+        val startOffset = dp(26f) * outwardSign
+        val curve = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
+        enterAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280L
+            interpolator = curve
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                fullscreenBackdrop.alpha = f
+                cardShell.alpha = (f * 1.25f).coerceIn(0f, 1f)
+                val s = 0.91f + 0.09f * f
+                cardShell.scaleX = s
+                cardShell.scaleY = s
+                cardShell.translationX = startOffset * (1f - f)
+                onBlurFractionChanged(f)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    enterAnimator = null
+                }
+            })
+            start()
+        }
+    }
+
+    private fun finishEnterAnimationIfRunning() {
+        val anim = enterAnimator ?: return
+        enterAnimator = null
+        anim.cancel()
+        fullscreenBackdrop.alpha = 1f
+        cardShell.alpha = 1f
+        cardShell.scaleX = 1f
+        cardShell.scaleY = 1f
+        cardShell.translationX = 0f
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         mainHandler.removeCallbacks(positionTicker)
         mainHandler.postDelayed(positionTicker, 450L)
         rescheduleAutoHide()
         updateFloatingLensOffset(0f)
+        if (isFullscreenMode) {
+            post { startFullscreenEnterAnimation() }
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -276,6 +326,8 @@ class PlayerOverlayView(
         mainHandler.removeCallbacks(autoHideRunnable)
         optimisticLikeTarget = null
         optimisticLikeTrackKey = null
+        enterAnimator?.cancel()
+        enterAnimator = null
         snapBackAnimator?.cancel()
         snapBackAnimator = null
         cardBgColorAnimator?.cancel()
@@ -363,8 +415,10 @@ class PlayerOverlayView(
         currentDragOffsetOutward = offsetOutward
         currentWindowAlpha = windowAlpha
         if (isFullscreenMode) {
+            fullscreenBackdrop.alpha = windowAlpha
             cardShell.translationX = offsetOutward * outwardSign
             cardShell.alpha = windowAlpha
+            onBlurFractionChanged(windowAlpha)
             onDragChanged(0f, windowAlpha)
         } else {
             updateFloatingLensOffset(offsetOutward)
@@ -649,13 +703,14 @@ class PlayerOverlayView(
     }
 
     private fun populateExpressiveButtons() {
+        val playWeight = if (cardStyle == PlayerCardStyle.ORIGIN_CARD) 1.32f else 1.44f
         prevBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
             iconRes = R.drawable.ic_md3_skip_previous
         ) { MediaHubService.skipPrevious() }
 
         playPauseBtn = buttonGroup.addExpressiveButton(
-            baseWeight = 1.48f,
+            baseWeight = playWeight,
             iconRes = R.drawable.ic_md3_play
         ) { MediaHubService.togglePlayPause() }
 
@@ -665,7 +720,7 @@ class PlayerOverlayView(
         ) { MediaHubService.skipNext() }
 
         likeBtn = buttonGroup.addExpressiveButton(
-            baseWeight = 0.95f,
+            baseWeight = 1.0f,
             iconRes = R.drawable.ic_md3_favorite_border
         ) { handleLikeClick() }
     }
@@ -847,11 +902,24 @@ class PlayerOverlayView(
         topBar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         topBar.addView(gear)
 
-        // Bottom-left player icon / multi-session switcher
+        // Bottom-left player logo button — exact circular button geometry matching siblings
         val switchBox = FrameLayout(context).apply {
-            background = playerSwitchBg
             isClickable = true
+            clipChildren = false
+            clipToPadding = false
             contentDescription = context.getString(R.string.cd_switch_player)
+            setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90L).start()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(140L)
+                            .setInterpolator(DecelerateInterpolator()).start()
+                    }
+                }
+                false
+            }
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 if (MediaHubService.sessions.value.size > 1) {
@@ -861,10 +929,20 @@ class PlayerOverlayView(
                 }
             }
         }
+        val iconClip = FrameLayout(context).apply {
+            background = playerSwitchBg
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+        }
         val switchIv = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            scaleType = ImageView.ScaleType.CENTER_CROP
             setImageResource(R.drawable.ic_md3_music_note)
         }
+        iconClip.addView(switchIv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         val switchBadge = TextView(context).apply {
             maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
@@ -872,7 +950,7 @@ class PlayerOverlayView(
             background = playerSwitchBadgeBg
             visibility = View.GONE
         }
-        switchBox.addView(switchIv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        switchBox.addView(iconClip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         switchBox.addView(
             switchBadge,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -880,6 +958,7 @@ class PlayerOverlayView(
             }
         )
         playerSwitchContainer = switchBox
+        playerSwitchIconClip = iconClip
         playerSwitchIcon = switchIv
         playerSwitchBadge = switchBadge
 
@@ -1367,9 +1446,14 @@ class PlayerOverlayView(
             playerSwitchIcon?.let { iv ->
                 val appIcon = MediaHubService.getAppIcon(context, session.packageName)
                 if (appIcon != null) {
+                    iv.setPadding(0, 0, 0, 0)
+                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
                     iv.imageTintList = null
                     iv.setImageDrawable(appIcon)
                 } else {
+                    val p = dp(10f * scale).roundToInt()
+                    iv.setPadding(p, p, p, p)
+                    iv.scaleType = ImageView.ScaleType.CENTER_INSIDE
                     iv.setImageResource(R.drawable.ic_md3_music_note)
                     iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
                 }
@@ -1391,6 +1475,9 @@ class PlayerOverlayView(
             likeBtn?.visibility = View.GONE
             updateAlbumArt(null)
             playerSwitchIcon?.let { iv ->
+                val p = dp(10f * scale).roundToInt()
+                iv.setPadding(p, p, p, p)
+                iv.scaleType = ImageView.ScaleType.CENTER_INSIDE
                 iv.setImageResource(R.drawable.ic_md3_music_note)
                 iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
             }
@@ -1504,14 +1591,21 @@ class PlayerOverlayView(
         }
     }
 
-    private fun applyStandardButtonMetrics(scale: Float, btnHeightDp: Float, topMarginDp: Float) {
-        val btnH = max(dp(40f).roundToInt(), dp(btnHeightDp * scale).roundToInt())
-        val btnGap = dp(7f * scale).roundToInt()
-        val iconPad = dp(10.5f * scale).roundToInt().coerceAtLeast(dp(7f).roundToInt())
+    private fun applyStandardButtonMetrics(
+        scale: Float,
+        btnHeightDp: Float,
+        topMarginDp: Float,
+        maxSquareHeightPx: Int = Int.MAX_VALUE,
+        btnGapDp: Float = 7f
+    ) {
+        val desiredH = dp(btnHeightDp * scale).roundToInt()
+        val btnH = min(desiredH, maxSquareHeightPx).coerceAtLeast(dp(26f).roundToInt())
+        val btnGap = dp(btnGapDp * scale).roundToInt()
+        val iconPad = (btnH * 0.23f).roundToInt().coerceAtLeast(dp(7f).roundToInt())
         (buttonGroup.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(topMarginDp * scale).roundToInt()
 
         val pillRadius = btnH / 2f
-        val pressedRadius = dp(12f * scale)
+        val pressedRadius = dp(11f * scale)
         val isPlaying = currentSession?.isPlaying == true
 
         prevBtn?.restingCornerRadiusPx = pillRadius
@@ -1521,8 +1615,8 @@ class PlayerOverlayView(
         likeBtn?.restingCornerRadiusPx = pillRadius
         likeBtn?.pressedCornerRadiusPx = pressedRadius
 
-        playPauseBtn?.restingCornerRadiusPx = if (isPlaying) dp(16f * scale) else pillRadius
-        playPauseBtn?.pressedCornerRadiusPx = dp(11f * scale)
+        playPauseBtn?.restingCornerRadiusPx = if (isPlaying) dp(15f * scale) else pillRadius
+        playPauseBtn?.pressedCornerRadiusPx = dp(10f * scale)
 
         buttonGroup.updateMetrics(heightPx = btnH, gapPx = btnGap, iconPaddingPx = iconPad)
     }
@@ -1664,18 +1758,34 @@ class PlayerOverlayView(
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
 
-        val btnH = max(dp(42f).roundToInt(), dp((if (isLandscape) 44f else 48f) * scale).roundToInt())
-        val btnGap = dp(7f * scale).roundToInt()
+        val btnGapDp = if (isLandscape) 5.5f else 6.5f
+        val btnGap = dp(btnGapDp * scale).roundToInt()
+        val controlsAvailW = if (isLandscape) {
+            (innerW - artSize - dp(14f * scale)).coerceAtLeast(dp(160f))
+        } else {
+            innerW
+        }
+        // Guarantee circular/horizontal proportions (width >= height) for all 5 bottom buttons
+        val unitBtnW = ((controlsAvailW - btnGap * 4f) / 5.32f).roundToInt()
+        val desiredBtnDp = if (isLandscape) 40f else 44f
+        val btnH = min(dp(desiredBtnDp * scale).roundToInt(), unitBtnW)
+            .coerceAtLeast(dp(26f).roundToInt())
+
         playerSwitchContainer?.layoutParams = LinearLayout.LayoutParams(btnH, btnH).apply {
             marginEnd = btnGap
             topMargin = dp(10f * scale).roundToInt()
         }
-        val swIconPad = dp(9f * scale).roundToInt()
-        playerSwitchIcon?.setPadding(swIconPad, swIconPad, swIconPad, swIconPad)
+        playerSwitchIconClip?.invalidateOutline()
         playerSwitchBadge?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f * scale)
         playerSwitchBadge?.setPadding(dp(4f).roundToInt(), dp(1f).roundToInt(), dp(4f).roundToInt(), dp(1f).roundToInt())
 
-        applyStandardButtonMetrics(scale, btnHeightDp = if (isLandscape) 44f else 48f, topMarginDp = 10f)
+        applyStandardButtonMetrics(
+            scale = scale,
+            btnHeightDp = desiredBtnDp,
+            topMarginDp = 10f,
+            maxSquareHeightPx = unitBtnW,
+            btnGapDp = btnGapDp
+        )
     }
 
     private fun applyMiniPillMetrics(scale: Float) {

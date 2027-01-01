@@ -115,6 +115,7 @@ class OverlayWindowManager(
     private var playerBaseX: Int = 0
     private var lastAppliedDragX: Int = Int.MIN_VALUE
     private var lastAppliedDragAlpha: Float = -1f
+    private var lastAppliedBlurPx: Int = -1
 
     private var lastOpenSeq = OverlayPreviewBus.state.value.openPlayerSeq
     private var lastSettings: PlayerSettings = prefs.read()
@@ -286,19 +287,24 @@ class OverlayWindowManager(
         return dp(radiusDp.toFloat()).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
     }
 
-    private fun computeScreenMetrics(): Triple<Int, Int, Int> {
+    private data class ScreenMetrics(val width: Int, val height: Int, val topInset: Int, val bottomInset: Int)
+
+    private fun computeScreenMetrics(): ScreenMetrics {
         val metricsResult = runCatching { windowManager.currentWindowMetrics }.getOrNull()
         return if (metricsResult != null) {
-            Triple(
-                metricsResult.bounds.width(),
-                metricsResult.bounds.height(),
-                metricsResult.windowInsets.getInsets(WindowInsets.Type.systemBars()).bottom
+            val bars = metricsResult.windowInsets.getInsets(WindowInsets.Type.systemBars())
+            ScreenMetrics(
+                width = metricsResult.bounds.width(),
+                height = metricsResult.bounds.height(),
+                topInset = bars.top,
+                bottomInset = bars.bottom
             )
         } else {
-            Triple(
-                service.resources.displayMetrics.widthPixels,
-                service.resources.displayMetrics.heightPixels,
-                0
+            ScreenMetrics(
+                width = service.resources.displayMetrics.widthPixels,
+                height = service.resources.displayMetrics.heightPixels,
+                topInset = 0,
+                bottomInset = 0
             )
         }
     }
@@ -340,7 +346,9 @@ class OverlayWindowManager(
         val targetBlurPx = computeTargetBlurPx()
         val liveBlurActive = _crossWindowBlurEnabled.value && targetBlurPx > 0
         playerDialog?.window?.let { win ->
-            runCatching { win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0) }
+            if (playerCardStyle != PlayerCardStyle.ORIGIN_CARD) {
+                runCatching { win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0) }
+            }
         }
         playerOverlayView?.bindState(
             settings = lastSettings,
@@ -457,16 +465,18 @@ class OverlayWindowManager(
     }
 
     private fun ensureSizePreviewAttached(palette: com.bgbxxx.originplayer.theme.PlayerPalette) {
-        val (screenW, screenH, bottomInset) = computeScreenMetrics()
+        val m = computeScreenMetrics()
         val spec = PlayerOverlayGeometry.compute(
-            screenWidthPx = screenW,
-            screenHeightPx = screenH,
+            screenWidthPx = m.width,
+            screenHeightPx = m.height,
             density = service.resources.displayMetrics.density,
-            bottomInsetPx = bottomInset,
+            topInsetPx = m.topInset,
+            bottomInsetPx = m.bottomInset,
             scaleFactor = lastSettings.scaleFactor,
             isLandscape = lastLandscape,
             edgeSide = lastSettings.edgeSide,
-            cardStyle = lastSettings.cardStyle
+            cardStyle = lastSettings.cardStyle,
+            verticalPositionPct = lastSettings.playerVerticalPositionPct
         )
 
         val existing = sizePreviewView
@@ -579,16 +589,18 @@ class OverlayWindowManager(
         val cardStyle = lastSettings.cardStyle
         val isFullscreen = (cardStyle == PlayerCardStyle.ORIGIN_CARD)
 
-        val (screenW, screenH, bottomInset) = computeScreenMetrics()
+        val m = computeScreenMetrics()
         val spec = PlayerOverlayGeometry.compute(
-            screenWidthPx = screenW,
-            screenHeightPx = screenH,
+            screenWidthPx = m.width,
+            screenHeightPx = m.height,
             density = service.resources.displayMetrics.density,
-            bottomInsetPx = bottomInset,
+            topInsetPx = m.topInset,
+            bottomInsetPx = m.bottomInset,
             scaleFactor = lastSettings.scaleFactor,
             isLandscape = lastLandscape,
             edgeSide = edgeSide,
-            cardStyle = cardStyle
+            cardStyle = cardStyle,
+            verticalPositionPct = lastSettings.playerVerticalPositionPct
         )
 
         val cardW = spec.cardRect.width().roundToInt().coerceAtLeast(1)
@@ -601,7 +613,7 @@ class OverlayWindowManager(
         val dismissTravelPx = if (edgeSide == EdgeSide.LEFT) {
             (baseX + cardW + dp(16f)).coerceAtLeast(cardW.toFloat())
         } else {
-            (screenW - baseX + dp(16f)).coerceAtLeast(cardW.toFloat())
+            (m.width - baseX + dp(16f)).coerceAtLeast(cardW.toFloat())
         }
 
         registerAudioCallback()
@@ -616,6 +628,9 @@ class OverlayWindowManager(
             screenshotBackdrop = screenshotBackdrop,
             onDragChanged = { offsetOutward, windowAlpha ->
                 updatePlayerWindowDrag(offsetOutward, windowAlpha)
+            },
+            onBlurFractionChanged = { frac ->
+                updatePlayerWindowBlurFraction(frac)
             },
             onDismissStarted = {
                 markPlayerWindowNonTouchable()
@@ -680,7 +695,9 @@ class OverlayWindowManager(
             } else {
                 win.setBackgroundDrawable(overlay.windowBackgroundDrawable)
             }
-            win.setBackgroundBlurRadius(if (liveBlurActive) targetBlurPx else 0)
+            val initialBlurPx = if (liveBlurActive && !isFullscreen) targetBlurPx else 0
+            lastAppliedBlurPx = initialBlurPx
+            win.setBackgroundBlurRadius(initialBlurPx)
 
             win.attributes = win.attributes.apply {
                 if (isFullscreen) {
@@ -728,6 +745,15 @@ class OverlayWindowManager(
             recycleActiveScreenshot()
             applyAllOverlays()
         }
+    }
+
+    private fun updatePlayerWindowBlurFraction(fraction: Float) {
+        val win = playerDialog?.window ?: return
+        val target = if (_crossWindowBlurEnabled.value) computeTargetBlurPx() else 0
+        val nextBlur = (target * fraction.coerceIn(0f, 1f)).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
+        if (nextBlur == lastAppliedBlurPx) return
+        lastAppliedBlurPx = nextBlur
+        runCatching { win.setBackgroundBlurRadius(nextBlur) }
     }
 
     private fun markPlayerWindowNonTouchable() {

@@ -16,8 +16,9 @@
         <item name="android:windowExitAnimation">@null</item>
     </style>
 
+    <!-- VSYNC-driven smooth enter for ORIGIN_CARD -->
     <style name="OriginBlurWindowAnimCenter">
-        <item name="android:windowEnterAnimation">@anim/blur_fade_in_center</item>
+        <item name="android:windowEnterAnimation">@null</item>
         <item name="android:windowExitAnimation">@null</item>
     </style>
 

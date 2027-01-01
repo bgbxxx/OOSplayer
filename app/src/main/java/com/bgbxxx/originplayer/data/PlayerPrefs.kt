@@ -35,6 +35,7 @@ data class PlayerSettings(
     val blurRadiusDp: Int = 22,
     val blurFallbackMode: BlurFallbackMode = BlurFallbackMode.DIM,
     val scaleFactor: Float = 1.0f,
+    val playerVerticalPositionPct: Int = -1,
     val allowLandscape: Boolean = false,
     val edgeSide: EdgeSide = EdgeSide.RIGHT,
     val triggerWidthDp: Int = 22,
@@ -76,6 +77,7 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
                 .putString(KEY_BLUR_FALLBACK_MODE, next.blurFallbackMode.name)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
+                .putInt(KEY_PLAYER_VERTICAL_POS_PCT, next.playerVerticalPositionPct.coerceIn(-1, 100))
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
                 .putString(KEY_EDGE_SIDE, next.edgeSide.name)
                 .putInt(KEY_TRIGGER_WIDTH, next.triggerWidthDp)
@@ -103,6 +105,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_BLUR_RADIUS_DP = "blur_radius_dp"
         private const val KEY_BLUR_FALLBACK_MODE = "blur_fallback_mode"
         private const val KEY_SCALE_FACTOR = "scale_factor"
+        private const val KEY_PLAYER_VERTICAL_POS_PCT = "player_vertical_pos_pct"
         private const val KEY_ALLOW_LANDSCAPE = "allow_landscape"
         private const val KEY_EDGE_SIDE = "edge_side"
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
@@ -154,6 +157,7 @@ class PlayerPrefs(context: Context) {
                 blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
                 blurFallbackMode = blurFallback,
                 scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
+                playerVerticalPositionPct = prefs.getInt(KEY_PLAYER_VERTICAL_POS_PCT, -1).coerceIn(-1, 100),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),
                 edgeSide = edgeSide,
                 triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 22).coerceIn(12, 40),

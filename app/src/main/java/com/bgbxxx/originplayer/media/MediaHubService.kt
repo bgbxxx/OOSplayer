@@ -6,6 +6,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
 import android.media.Rating
@@ -488,14 +491,35 @@ class MediaHubService : NotificationListenerService() {
             return svc.performLike(controller)
         }
 
+        private fun renderCleanButtonAppIcon(context: Context, raw: Drawable): Drawable {
+            if (raw !is AdaptiveIconDrawable) return raw
+            return runCatching {
+                val size = (128 * context.resources.displayMetrics.density / 3f).toInt().coerceIn(96, 160)
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                // Standard Android adaptive icon viewport is 72dp inside 108dp canvas (1.5x scale)
+                val pad = (size * 0.25f).toInt()
+                raw.background?.let { bg ->
+                    bg.setBounds(-pad, -pad, size + pad, size + pad)
+                    bg.draw(canvas)
+                }
+                raw.foreground?.let { fg ->
+                    fg.setBounds(-pad, -pad, size + pad, size + pad)
+                    fg.draw(canvas)
+                }
+                BitmapDrawable(context.resources, bmp)
+            }.getOrDefault(raw)
+        }
+
         fun getAppIcon(context: Context, packageName: String?): Drawable? {
             if (packageName.isNullOrBlank()) return null
             synchronized(appIconCache) {
                 appIconCache[packageName]?.let { return it }
             }
-            val loaded = runCatching {
+            val raw = runCatching {
                 context.applicationContext.packageManager.getApplicationIcon(packageName)
             }.getOrNull() ?: return null
+            val loaded = renderCleanButtonAppIcon(context.applicationContext, raw)
             synchronized(appIconCache) {
                 if (appIconCache.size >= 24) {
                     val firstKey = appIconCache.keys.firstOrNull()

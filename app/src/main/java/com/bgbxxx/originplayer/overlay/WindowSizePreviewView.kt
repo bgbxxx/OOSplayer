@@ -188,7 +188,11 @@ class WindowSizePreviewView(context: Context) : View(context) {
         val badgeW = textW + dp(20f)
         val badgeH = dp(26f)
         val badgeCx = s.cardRect.centerX()
-        val badgeCy = (s.cardRect.top - dp(16f)).coerceAtLeast(dp(36f))
+        val badgeCy = if (s.cardRect.top - dp(26f) >= dp(28f)) {
+            s.cardRect.top - dp(16f)
+        } else {
+            (s.cardRect.bottom + dp(18f)).coerceAtMost(height - dp(24f))
+        }
         tmpRect.set(badgeCx - badgeW / 2f, badgeCy - badgeH / 2f, badgeCx + badgeW / 2f, badgeCy + badgeH / 2f)
         canvas.drawRoundRect(tmpRect, badgeH / 2f, badgeH / 2f, badgeBgPaint)
         val fm = badgeTextPaint.fontMetrics

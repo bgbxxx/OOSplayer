@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaRouter2
+import android.os.Build
 import android.provider.Settings
 import com.bgbxxx.originplayer.R
 
@@ -15,6 +17,8 @@ enum class AudioOutputType {
 
 object AudioOutputHelper {
 
+    private const val ACTION_SETTINGS_MEDIA_OUTPUT =
+        "com.android.settings.panel.action.MEDIA_OUTPUT"
     private const val ACTION_LAUNCH_MEDIA_OUTPUT_DIALOG =
         "com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG"
     private const val EXTRA_PACKAGE_NAME = "package_name"
@@ -50,41 +54,74 @@ object AudioOutputHelper {
     }
 
     /**
-     * Opens the native system media output dialog when exported by SystemUI,
-     * otherwise displays the native Android 12+ volume/output switcher sheet without
-     * requiring any extra permissions.
+     * Opens the native system media output switcher without extra permissions:
+     * 1. Android 14+ official MediaRouter2.showSystemOutputSwitcher() API.
+     * 2. Exported Settings / SystemUI media output dialog activities (if exposed by ROM).
+     * 3. Fallback directly to Bluetooth / Connected audio devices settings (never a bare volume bar).
      */
     fun openOutputSwitcher(context: Context, activePackageName: String?): Boolean {
-        val sysUiDialogIntent = Intent(ACTION_LAUNCH_MEDIA_OUTPUT_DIALOG).apply {
-            setPackage("com.android.systemui")
-            if (!activePackageName.isNullOrBlank()) {
-                putExtra(EXTRA_PACKAGE_NAME, activePackageName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val shownNative = runCatching {
+                MediaRouter2.getInstance(context.applicationContext).showSystemOutputSwitcher()
+            }.getOrDefault(false)
+            if (shownNative) return true
+        }
+
+        val candidateIntents = listOf(
+            Intent(ACTION_SETTINGS_MEDIA_OUTPUT).apply {
+                if (!activePackageName.isNullOrBlank()) {
+                    putExtra(EXTRA_PACKAGE_NAME, activePackageName)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(ACTION_LAUNCH_MEDIA_OUTPUT_DIALOG).apply {
+                setPackage("com.android.systemui")
+                if (!activePackageName.isNullOrBlank()) {
+                    putExtra(EXTRA_PACKAGE_NAME, activePackageName)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+        )
+
+        for (intent in candidateIntents) {
+            val launched = runCatching {
+                val resolved = context.packageManager.resolveActivity(intent, 0)
+                if (resolved?.activityInfo?.exported == true) {
+                    context.startActivity(intent)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (launched) return true
+        }
+
+        return openBluetoothSettings(context)
+    }
+
+    fun openVolumePanel(context: Context): Boolean {
+        val panelIntent = Intent(Settings.Panel.ACTION_VOLUME).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val launchedDialog = runCatching {
-            val resolved = context.packageManager.resolveActivity(sysUiDialogIntent, 0)
+        val launchedPanel = runCatching {
+            val resolved = context.packageManager.resolveActivity(panelIntent, 0)
             if (resolved?.activityInfo?.exported == true) {
-                context.startActivity(sysUiDialogIntent)
+                context.startActivity(panelIntent)
                 true
             } else {
                 false
             }
         }.getOrDefault(false)
-        if (launchedDialog) return true
+        if (launchedPanel) return true
 
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (am != null) {
-            val showedVolumePanel = runCatching {
-                am.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_SAME,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }.isSuccess
-            if (showedVolumePanel) return true
-        }
-        return openBluetoothSettings(context)
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            am.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_SAME,
+                AudioManager.FLAG_SHOW_UI
+            )
+        }.isSuccess
     }
 
     fun openBluetoothSettings(context: Context): Boolean {

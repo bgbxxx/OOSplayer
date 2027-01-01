@@ -102,6 +102,9 @@
     <string name="preview_window_sub">Показать реальные границы окна плеера поверх экрана</string>
 
     <string name="slider_scale_fmt">Масштаб плеера: %1$d%% (%2$d×%3$d dp)</string>
+    <string name="slider_vertical_pos_auto">Высота расположения плеера: авто</string>
+    <string name="slider_vertical_pos_fmt">Высота расположения плеера: %1$d%%</string>
+    <string name="slider_vertical_pos_reset">Авто</string>
     <string name="slider_blur_fmt">Сила живого размытия: %1$d dp</string>
     <string name="slider_blur_off">Сила живого размытия: выкл</string>
     <string name="slider_width_fmt">Ширина зоны свайпа: %1$d dp</string>
