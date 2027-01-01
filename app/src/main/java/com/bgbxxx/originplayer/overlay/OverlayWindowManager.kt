@@ -413,6 +413,7 @@ class OverlayWindowManager(
         val effectiveLandscape = m.effectiveLandscape(lastLandscape)
         val (session, sessionIndex, sessionCount) = activeSessionInfo()
 
+        val playerOpen = isAnyPlayerShown()
         val anyPlaying = lastSessions.any { it.isPlaying }
         if (anyPlaying) {
             wasAnySessionPlaying = true
@@ -424,8 +425,6 @@ class OverlayWindowManager(
         } else if (lastSessions.isEmpty()) {
             mediaHideGraceUntilMs = 0L
         }
-
-        val playerOpen = isAnyPlayerShown()
         val allowedInOrientation = !effectiveLandscape || lastSettings.allowLandscape
         val blockedByKeyboard = canUseA11yOverlay && lastSettings.hideOnKeyboard && lastKeyboardVisible
         val blockedByLockscreen = lastSettings.blockOnLockscreen && keyguardLocked
