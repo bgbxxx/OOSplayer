@@ -56,8 +56,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.core.graphics.ColorUtils
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,6 +90,7 @@ import com.bgbxxx.originplayer.overlay.OverlayWindowManager
 import com.bgbxxx.originplayer.overlay.PlayerOverlayGeometry
 import com.bgbxxx.originplayer.service.EdgeAccessibilityService
 import com.bgbxxx.originplayer.theme.ColorSourceMode
+import com.bgbxxx.originplayer.theme.CustomColorConfig
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
 import com.bgbxxx.originplayer.updater.AppUpdater
 import com.bgbxxx.originplayer.updater.ReleaseInfo
@@ -157,6 +160,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
 
     val coroutineScope = rememberCoroutineScope()
     var permissions by remember { mutableStateOf(readPermissionState(context)) }
+    var themeRefreshTick by remember { mutableIntStateOf(0) }
     var updateUiState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
 
     fun triggerUpdateCheck() {
@@ -189,7 +193,10 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     DisposableEffect(lifecycleOwner, a11yRunning) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> permissions = readPermissionState(context)
+                Lifecycle.Event.ON_RESUME -> {
+                    permissions = readPermissionState(context)
+                    themeRefreshTick++
+                }
                 Lifecycle.Event.ON_STOP -> OverlayPreviewBus.clearAllPreviews()
                 else -> Unit
             }
@@ -203,27 +210,33 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     }
 
     val activeSession = sessions.firstOrNull { it.packageName == selectedPkg } ?: sessions.firstOrNull()
-    val resolvedPalette = remember(settings, activeSession?.albumArt) {
+    // Settings UI is always locked to system wallpaper (Material You), independent of player track/mode
+    val settingsPalette = remember(themeRefreshTick) {
         PlayerThemeResolver.resolve(
             context = context,
-            mode = settings.colorSourceMode,
-            albumArt = activeSession?.albumArt,
-            custom = settings.toCustomColorConfig()
+            mode = ColorSourceMode.WALLPAPER,
+            albumArt = null,
+            custom = CustomColorConfig(
+                accentArgb = 0xFFF9B4C7.toInt(),
+                surfaceArgb = 0xFF181316.toInt()
+            )
         )
     }
 
-    val accent = Color(resolvedPalette.accentArgb)
-    val onAccent = Color(resolvedPalette.onAccentArgb)
-    val bg = Color(0xFF130F12)
-    val cardBg = Color(0xFF1E181C)
+    val accent = Color(settingsPalette.accentArgb)
+    val onAccent = Color(settingsPalette.onAccentArgb)
+    val bg = Color(ColorUtils.blendARGB(settingsPalette.surfaceIslandArgb, android.graphics.Color.BLACK, 0.35f))
+    val cardBg = Color(settingsPalette.surfaceIslandArgb)
+    val surfaceVariantBg = Color(settingsPalette.surfacePillArgb)
 
     val scheme = darkColorScheme(
         primary = accent,
         onPrimary = onAccent,
         background = bg,
         surface = cardBg,
-        onSurface = Color(0xFFF6EEF0),
-        onSurfaceVariant = Color(0xFFBBAEB3)
+        surfaceVariant = surfaceVariantBg,
+        onSurface = Color(settingsPalette.onSurfaceArgb),
+        onSurfaceVariant = Color(settingsPalette.onSurfaceMutedArgb)
     )
 
     MaterialTheme(colorScheme = scheme) {
@@ -713,7 +726,7 @@ private fun PermissionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF282126))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -936,7 +949,7 @@ private fun LayoutSettingsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF282126))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
