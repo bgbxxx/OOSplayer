@@ -1,5 +1,6 @@
 package com.bgbxxx.originplayer.overlay
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -17,6 +18,7 @@ import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.media.AudioOutputType
 import com.bgbxxx.originplayer.media.MediaSessionSnapshot
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 data class OriginCardLaunchPayload(
@@ -30,6 +32,7 @@ data class OriginCardLaunchPayload(
     val layoutSpec: OverlayLayoutSpec,
     val dismissTravelPx: Float,
     val screenshotBackdrop: Bitmap?,
+    val systemBlurEnabled: Boolean,
     val liveBlurActive: Boolean,
     val targetBlurPx: Int,
     val outputType: AudioOutputType,
@@ -42,48 +45,74 @@ data class OriginCardLiveState(
     val session: MediaSessionSnapshot?,
     val sessionIndex: Int,
     val sessionCount: Int,
+    val systemBlurEnabled: Boolean,
     val liveBlurActive: Boolean,
     val targetBlurPx: Int,
     val outputType: AudioOutputType
 )
 
 object OriginCardBridge {
-    @Volatile
-    private var pendingPayload: OriginCardLaunchPayload? = null
+    private val pendingPayload = AtomicReference<OriginCardLaunchPayload?>(null)
+    private val activeLock = Any()
     private var activeActivityRef: WeakReference<OriginCardActivity>? = null
+    private var activeLaunchId: Int = -1
 
     fun setPending(payload: OriginCardLaunchPayload) {
-        pendingPayload = payload
+        pendingPayload.set(payload)
     }
 
-    fun consumePending(): OriginCardLaunchPayload? {
-        val p = pendingPayload
-        pendingPayload = null
-        return p
-    }
+    fun consumePending(): OriginCardLaunchPayload? = pendingPayload.getAndSet(null)
 
-    fun clearPendingIfMatches(launchId: Int) {
-        if (pendingPayload?.launchId == launchId) {
-            pendingPayload = null
+    /**
+     * Atomically clears the pending payload only if it belongs to launchId.
+     * Returns the cleared payload when OverlayWindowManager still owns its Bitmap,
+     * or null if OriginCardActivity already consumed it.
+     */
+    fun clearPendingIfMatches(launchId: Int): OriginCardLaunchPayload? {
+        while (true) {
+            val cur = pendingPayload.get() ?: return null
+            if (cur.launchId != launchId) return null
+            if (pendingPayload.compareAndSet(cur, null)) return cur
         }
     }
 
-    fun attachActivity(activity: OriginCardActivity) {
-        activeActivityRef = WeakReference(activity)
+    fun attachActivity(activity: OriginCardActivity, launchId: Int) {
+        synchronized(activeLock) {
+            activeActivityRef = WeakReference(activity)
+            activeLaunchId = launchId
+        }
     }
 
     fun detachActivity(activity: OriginCardActivity) {
-        if (activeActivityRef?.get() === activity) {
-            activeActivityRef = null
+        synchronized(activeLock) {
+            if (activeActivityRef?.get() === activity) {
+                activeActivityRef = null
+                activeLaunchId = -1
+            }
+        }
+    }
+
+    fun isLaunchAttached(launchId: Int): Boolean {
+        synchronized(activeLock) {
+            return activeLaunchId == launchId && activeActivityRef?.get() != null
         }
     }
 
     fun dispatchState(state: OriginCardLiveState) {
-        activeActivityRef?.get()?.applyLiveState(state)
+        val activity = synchronized(activeLock) { activeActivityRef?.get() }
+        activity?.applyLiveState(state)
     }
 
     fun requestImmediateClose() {
-        activeActivityRef?.get()?.closeImmediately()
+        val activity = synchronized(activeLock) { activeActivityRef?.get() }
+        activity?.closeImmediately()
+    }
+
+    fun requestCloseIfMatches(launchId: Int) {
+        val activity = synchronized(activeLock) {
+            if (activeLaunchId == launchId) activeActivityRef?.get() else null
+        }
+        activity?.closeImmediately()
     }
 }
 
@@ -95,30 +124,74 @@ object OriginCardBridge {
 class OriginCardActivity : ComponentActivity() {
 
     private var overlayView: PlayerOverlayView? = null
+    private var ownedScreenshotBackdrop: Bitmap? = null
     private var launchId: Int = -1
     private var onClosedCallback: ((Int) -> Unit)? = null
     private var closedNotified: Boolean = false
+    private var systemBlurEnabled: Boolean = false
     private var liveBlurActive: Boolean = false
     private var targetBlurPx: Int = 0
     private var lastAppliedBlurPx: Int = -1
+    private var lastBlurFraction: Float = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         disableTransitionAnimations(isOpen = true)
+
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        configureWindow()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val view = overlayView
+                if (view != null) {
+                    view.animateDismiss(0f)
+                } else {
+                    finishWithoutAnimation()
+                }
+            }
+        })
 
         val payload = OriginCardBridge.consumePending()
         if (payload == null) {
             finishWithoutAnimation()
             return
         }
+        bindPayload(payload)
+    }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val payload = OriginCardBridge.consumePending() ?: return
+        disableTransitionAnimations(isOpen = true)
+        bindPayload(payload)
+    }
+
+    private fun bindPayload(payload: OriginCardLaunchPayload) {
+        // Release any previous payload cleanly before replacing (singleInstance reuse)
+        if (overlayView != null) {
+            overlayView?.clearBackdrops()
+            val prevBmp = ownedScreenshotBackdrop
+            ownedScreenshotBackdrop = null
+            if (prevBmp != null && prevBmp !== payload.screenshotBackdrop) {
+                runCatching { if (!prevBmp.isRecycled) prevBmp.recycle() }
+            }
+            notifyClosedOnce()
+        }
+
+        closedNotified = false
         launchId = payload.launchId
         onClosedCallback = payload.onClosed
+        ownedScreenshotBackdrop = payload.screenshotBackdrop
+        systemBlurEnabled = payload.systemBlurEnabled
         liveBlurActive = payload.liveBlurActive
         targetBlurPx = payload.targetBlurPx
+        lastBlurFraction = 0f
+        lastAppliedBlurPx = 0
 
-        volumeControlStream = AudioManager.STREAM_MUSIC
-        configureWindow()
+        window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        runCatching { window?.setBackgroundBlurRadius(0) }
 
         val overlay = PlayerOverlayView(
             context = this,
@@ -145,24 +218,14 @@ class OriginCardActivity : ComponentActivity() {
             sessionIndex = payload.sessionIndex,
             sessionCount = payload.sessionCount,
             liveBlurActive = payload.liveBlurActive,
+            systemBlurEnabled = payload.systemBlurEnabled,
             outputType = payload.outputType
         )
         overlayView = overlay
         setContentView(overlay)
 
-        OriginCardBridge.attachActivity(this)
+        OriginCardBridge.attachActivity(this, payload.launchId)
         payload.onAttached(payload.launchId)
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                val view = overlayView
-                if (view != null) {
-                    view.animateDismiss(0f)
-                } else {
-                    finishWithoutAnimation()
-                }
-            }
-        })
     }
 
     private fun configureWindow() {
@@ -174,6 +237,8 @@ class OriginCardActivity : ComponentActivity() {
         win.statusBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
         win.navigationBarColor = Color.TRANSPARENT
+        win.isNavigationBarContrastEnforced = false
+        win.isStatusBarContrastEnforced = false
         win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         win.attributes = win.attributes.apply {
             format = PixelFormat.TRANSLUCENT
@@ -186,9 +251,11 @@ class OriginCardActivity : ComponentActivity() {
     }
 
     private fun updateWindowBlurFraction(fraction: Float) {
+        val clampedFrac = fraction.coerceIn(0f, 1f)
+        lastBlurFraction = clampedFrac
         val win = window ?: return
         val maxBlur = if (liveBlurActive) targetBlurPx else 0
-        val nextBlur = (maxBlur * fraction.coerceIn(0f, 1f)).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
+        val nextBlur = (maxBlur * clampedFrac).roundToInt().coerceIn(0, MAX_BLUR_RADIUS_PX)
         if (nextBlur == lastAppliedBlurPx) return
         lastAppliedBlurPx = nextBlur
         runCatching { win.setBackgroundBlurRadius(nextBlur) }
@@ -198,7 +265,10 @@ class OriginCardActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            val blurChanged = liveBlurActive != state.liveBlurActive || targetBlurPx != state.targetBlurPx
+            val blurChanged = systemBlurEnabled != state.systemBlurEnabled ||
+                liveBlurActive != state.liveBlurActive ||
+                targetBlurPx != state.targetBlurPx
+            systemBlurEnabled = state.systemBlurEnabled
             liveBlurActive = state.liveBlurActive
             targetBlurPx = state.targetBlurPx
             overlayView?.bindState(
@@ -207,10 +277,11 @@ class OriginCardActivity : ComponentActivity() {
                 sessionIndex = state.sessionIndex,
                 sessionCount = state.sessionCount,
                 liveBlurActive = state.liveBlurActive,
+                systemBlurEnabled = state.systemBlurEnabled,
                 outputType = state.outputType
             )
-            if (blurChanged && lastAppliedBlurPx > 0) {
-                updateWindowBlurFraction(1f)
+            if (blurChanged) {
+                updateWindowBlurFraction(lastBlurFraction)
             }
         }
     }
@@ -241,6 +312,14 @@ class OriginCardActivity : ComponentActivity() {
     override fun onDestroy() {
         OriginCardBridge.detachActivity(this)
         notifyClosedOnce()
+        // Clear ImageViews first so no final draw frame can reference a recycled screenshot Bitmap
+        overlayView?.clearBackdrops()
+        overlayView = null
+        val bmp = ownedScreenshotBackdrop
+        ownedScreenshotBackdrop = null
+        if (bmp != null) {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        }
         super.onDestroy()
     }
 

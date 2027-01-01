@@ -13,7 +13,6 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import androidx.core.graphics.ColorUtils
 import com.bgbxxx.originplayer.data.EdgeSide
 import kotlin.math.PI
@@ -65,6 +64,7 @@ class EdgeTriggerView(
     private val waveLengthPx = dp(18f)
     private val waveStepPx = dp(2.5f).coerceAtLeast(2f)
     private val restingEdgeInsetPx = dp(3.6f)
+    private val twoPiOverLambda = (PI * 2.0 / waveLengthPx).toFloat()
 
     private var pillTopPx = 0f
     private var pillBottomPx = 0f
@@ -80,8 +80,8 @@ class EdgeTriggerView(
 
     private var phaseRad: Float = 0f
     private var ampFactor: Float = 0f
-    private var lastWaveDrawMs: Long = 0L
-    private var waveAnimator: ValueAnimator? = null
+    private var lastWaveTickMs: Long = 0L
+    private var waveLoopActive: Boolean = false
     private var ampAnimator: ValueAnimator? = null
 
     private var downRawX = 0f
@@ -89,6 +89,24 @@ class EdgeTriggerView(
     private var swipeTriggered = false
 
     private val delayedExclusionSync = Runnable { applySystemGestureExclusion() }
+    private val attachExclusionSync = Runnable { refreshSystemGestureExclusion() }
+
+    // True ~30 FPS timer loop so LTPO panels aren't woken at 120Hz VSYNC by an infinite ValueAnimator
+    private val waveTickRunnable = object : Runnable {
+        override fun run() {
+            if (!waveLoopActive || !shouldAnimateWave()) {
+                waveLoopActive = false
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            val dtMs = (now - lastWaveTickMs).coerceIn(1L, 120L)
+            lastWaveTickMs = now
+            val twoPi = (PI * 2.0).toFloat()
+            phaseRad = (phaseRad + twoPi * (dtMs / WAVE_PERIOD_MS)) % twoPi
+            invalidate()
+            postDelayed(this, WAVE_FRAME_INTERVAL_MS)
+        }
+    }
 
     init {
         isClickable = true
@@ -161,6 +179,7 @@ class EdgeTriggerView(
     }
 
     fun refreshSystemGestureExclusion() {
+        if (!isAttachedToWindow) return
         applySystemGestureExclusion()
         removeCallbacks(delayedExclusionSync)
         postDelayed(delayedExclusionSync, 120L)
@@ -175,13 +194,17 @@ class EdgeTriggerView(
             waveEnabled &&
             isPlaying
 
+    private fun stopWaveTicker() {
+        waveLoopActive = false
+        removeCallbacks(waveTickRunnable)
+    }
+
     private fun updateWaveAnimation() {
         val active = shouldAnimateWave()
         if (!screenInteractive || !isAttachedToWindow || !windowVisible || !subtleIndicator || !waveEnabled || previewHighlighted) {
             ampAnimator?.cancel()
             ampAnimator = null
-            waveAnimator?.cancel()
-            waveAnimator = null
+            stopWaveTicker()
             if (!active && ampFactor != 0f) {
                 ampFactor = 0f
                 invalidate()
@@ -206,42 +229,31 @@ class EdgeTriggerView(
         }
 
         if (active) {
-            if (waveAnimator == null) {
-                lastWaveDrawMs = 0L
-                waveAnimator = ValueAnimator.ofFloat(phaseRad, phaseRad + (PI * 2.0).toFloat()).apply {
-                    duration = 1600L
-                    repeatCount = ValueAnimator.INFINITE
-                    interpolator = LinearInterpolator()
-                    addUpdateListener { anim ->
-                        val now = SystemClock.uptimeMillis()
-                        if (now - lastWaveDrawMs >= WAVE_FRAME_INTERVAL_MS) {
-                            lastWaveDrawMs = now
-                            phaseRad = (anim.animatedValue as Float) % (PI * 2.0).toFloat()
-                            invalidate()
-                        }
-                    }
-                    start()
-                }
+            if (!waveLoopActive) {
+                waveLoopActive = true
+                lastWaveTickMs = SystemClock.uptimeMillis()
+                removeCallbacks(waveTickRunnable)
+                postDelayed(waveTickRunnable, WAVE_FRAME_INTERVAL_MS)
             }
         } else {
-            waveAnimator?.cancel()
-            waveAnimator = null
+            stopWaveTicker()
             invalidate()
         }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        post { refreshSystemGestureExclusion() }
+        removeCallbacks(attachExclusionSync)
+        post(attachExclusionSync)
         updateWaveAnimation()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(attachExclusionSync)
         removeCallbacks(delayedExclusionSync)
         ampAnimator?.cancel()
         ampAnimator = null
-        waveAnimator?.cancel()
-        waveAnimator = null
+        stopWaveTicker()
         super.onDetachedFromWindow()
     }
 
@@ -337,7 +349,6 @@ class EdgeTriggerView(
         }
 
         wavePath.reset()
-        val twoPiOverLambda = (PI * 2.0 / waveLengthPx).toFloat()
         var y = pillTopPx
         var first = true
         while (y < pillBottomPx) {
@@ -402,7 +413,8 @@ class EdgeTriggerView(
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 
     companion object {
-        // ~30 fps cap keeps LTPO overhead low while staying silky smooth on a 3.2dp line
+        private const val WAVE_PERIOD_MS = 1600f
+        // ~30 fps timer keeps LTPO displays & UI thread idle between frames
         private const val WAVE_FRAME_INTERVAL_MS = 33L
     }
 }

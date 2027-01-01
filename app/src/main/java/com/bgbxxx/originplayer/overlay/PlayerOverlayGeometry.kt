@@ -18,9 +18,6 @@ data class OverlayLayoutSpec(
 
 object PlayerOverlayGeometry {
 
-    const val PORTRAIT_BASE_WIDTH_DP = 304f
-    const val PORTRAIT_BASE_HEIGHT_DP = 212f
-
     fun basePortraitSizeDp(style: PlayerCardStyle): Pair<Float, Float> = when (style) {
         PlayerCardStyle.COMPACT -> 304f to 212f
         PlayerCardStyle.ORIGIN_CARD -> 308f to 442f
@@ -47,17 +44,24 @@ object PlayerOverlayGeometry {
         isLandscape: Boolean,
         edgeSide: EdgeSide = EdgeSide.RIGHT,
         cardStyle: PlayerCardStyle = PlayerCardStyle.COMPACT,
-        verticalPositionPct: Int = -1
+        verticalPositionPct: Int = -1,
+        leftInsetPx: Int = 0,
+        rightInsetPx: Int = 0
     ): OverlayLayoutSpec {
         val safeDensity = density.coerceAtLeast(1f)
         val screenW = screenWidthPx.coerceAtLeast(1).toFloat()
         val screenH = screenHeightPx.coerceAtLeast(1).toFloat()
-        val screenWDp = screenW / safeDensity
-        val screenHDp = screenH / safeDensity
         val scale = scaleFactor.coerceIn(0.75f, 1.25f)
-        val topInsetDp = topInsetPx / safeDensity
-        val bottomInsetDp = bottomInsetPx / safeDensity
-        val safeVertAvailDp = (screenHDp - topInsetDp - bottomInsetDp - 36f).coerceAtLeast(160f)
+
+        val minTopPx = max(topInsetPx + 12f * safeDensity, 20f * safeDensity)
+        val bottomMarginPx = max(bottomInsetPx + 14f * safeDensity, 20f * safeDensity)
+        val edgePadDp = if (isLandscape) 14f else 12f
+        val safeLeftPx = max(leftInsetPx + 8f * safeDensity, edgePadDp * safeDensity)
+        val safeRightPx = (screenW - max(rightInsetPx + 8f * safeDensity, edgePadDp * safeDensity))
+            .coerceAtLeast(safeLeftPx + 160f * safeDensity)
+
+        val safeWidthDp = ((safeRightPx - safeLeftPx) / safeDensity).coerceAtLeast(180f)
+        val safeVertAvailDp = ((screenH - minTopPx - bottomMarginPx) / safeDensity).coerceAtLeast(150f)
 
         val widthDp: Float
         val heightDp: Float
@@ -67,49 +71,48 @@ object PlayerOverlayGeometry {
         if (cardStyle == PlayerCardStyle.ORIGIN_CARD) {
             if (isLandscape) {
                 val (bw, bh) = baseLandscapeSizeDp(cardStyle)
-                widthDp = (bw * scale).coerceIn(330f, (screenWDp - 36f).coerceAtLeast(330f))
-                heightDp = (bh * scale).coerceIn(196f, safeVertAvailDp.coerceAtLeast(196f))
+                widthDp = (bw * scale).coerceIn(minOf(330f, safeWidthDp), safeWidthDp)
+                heightDp = (bh * scale).coerceIn(minOf(196f, safeVertAvailDp), safeVertAvailDp)
             } else {
                 val (bw, bh) = basePortraitSizeDp(cardStyle)
-                widthDp = (bw * scale).coerceIn(244f, (screenWDp - 28f).coerceAtLeast(244f))
-                heightDp = (bh * scale).coerceIn(330f, safeVertAvailDp.coerceAtLeast(330f))
+                widthDp = (bw * scale).coerceIn(minOf(244f, safeWidthDp), safeWidthDp)
+                heightDp = (bh * scale).coerceIn(minOf(330f, safeVertAvailDp), safeVertAvailDp)
             }
             val wPx = widthDp * safeDensity
-            leftPx = ((screenW - wPx) / 2f).coerceAtLeast(12f * safeDensity)
-            rightPx = (leftPx + wPx).coerceAtMost(screenW - 12f * safeDensity)
+            leftPx = (safeLeftPx + ((safeRightPx - safeLeftPx) - wPx) / 2f).coerceAtLeast(safeLeftPx)
+            rightPx = (leftPx + wPx).coerceAtMost(safeRightPx)
         } else if (isLandscape) {
             val (bw, bh) = baseLandscapeSizeDp(cardStyle)
-            val minH = if (cardStyle == PlayerCardStyle.MINI_PILL) 76f else 170f
-            widthDp = (bw * scale).coerceIn(210f, (screenWDp * 0.48f).coerceAtLeast(210f))
-            heightDp = (bh * scale).coerceIn(minH, safeVertAvailDp.coerceAtLeast(minH))
+            val minH = if (cardStyle == PlayerCardStyle.MINI_PILL) 76f else 166f
+            widthDp = (bw * scale).coerceIn(minOf(210f, safeWidthDp), max(210f, safeWidthDp * 0.50f).coerceAtMost(safeWidthDp))
+            heightDp = (bh * scale).coerceIn(minOf(minH, safeVertAvailDp), safeVertAvailDp)
 
             val wPx = widthDp * safeDensity
             if (edgeSide == EdgeSide.LEFT) {
-                leftPx = 14f * safeDensity
-                rightPx = (leftPx + wPx).coerceAtMost(screenW - 12f * safeDensity)
+                leftPx = safeLeftPx
+                rightPx = (leftPx + wPx).coerceAtMost(safeRightPx)
             } else {
-                rightPx = screenW - 14f * safeDensity
-                leftPx = (rightPx - wPx).coerceAtLeast(12f * safeDensity)
+                rightPx = safeRightPx
+                leftPx = (rightPx - wPx).coerceAtLeast(safeLeftPx)
             }
         } else {
             val (bw, bh) = basePortraitSizeDp(cardStyle)
             val minH = if (cardStyle == PlayerCardStyle.MINI_PILL) 74f else 160f
-            widthDp = (bw * scale).coerceIn(228f, (screenWDp - 20f).coerceAtLeast(228f))
-            heightDp = (bh * scale).coerceIn(minH, (screenHDp * 0.62f).coerceAtLeast(minH))
+            widthDp = (bw * scale).coerceIn(minOf(228f, safeWidthDp), safeWidthDp)
+            val maxPortraitHDp = minOf(safeVertAvailDp, (screenH / safeDensity) * 0.62f).coerceAtLeast(minH)
+            heightDp = (bh * scale).coerceIn(minOf(minH, maxPortraitHDp), maxPortraitHDp)
 
             val wPx = widthDp * safeDensity
             if (edgeSide == EdgeSide.LEFT) {
-                leftPx = 12f * safeDensity
-                rightPx = (leftPx + wPx).coerceAtMost(screenW - 12f * safeDensity)
+                leftPx = safeLeftPx
+                rightPx = (leftPx + wPx).coerceAtMost(safeRightPx)
             } else {
-                rightPx = screenW - 12f * safeDensity
-                leftPx = (rightPx - wPx).coerceAtLeast(12f * safeDensity)
+                rightPx = safeRightPx
+                leftPx = (rightPx - wPx).coerceAtLeast(safeLeftPx)
             }
         }
 
         val hPx = heightDp * safeDensity
-        val minTopPx = max(topInsetPx + 12f * safeDensity, 28f * safeDensity)
-        val bottomMarginPx = max(24f * safeDensity, bottomInsetPx + 14f * safeDensity)
         val maxTopPx = (screenH - bottomMarginPx - hPx).coerceAtLeast(minTopPx)
 
         val effectivePos = if (verticalPositionPct in 0..100) {
@@ -121,7 +124,7 @@ object PlayerOverlayGeometry {
         }
 
         val topPx = (maxTopPx - (maxTopPx - minTopPx) * effectivePos).coerceIn(minTopPx, maxTopPx)
-        val bottomPx = (topPx + hPx).coerceAtMost(screenH - 8f * safeDensity)
+        val bottomPx = (topPx + hPx).coerceAtMost(screenH - bottomMarginPx)
 
         return OverlayLayoutSpec(
             cardRect = RectF(leftPx, topPx, rightPx, bottomPx),

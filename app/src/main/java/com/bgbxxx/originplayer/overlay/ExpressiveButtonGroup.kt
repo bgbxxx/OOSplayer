@@ -67,6 +67,7 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     private var gapPx: Int = dp(8f).roundToInt()
     private var buttonHeightPx: Int = dp(48f).roundToInt()
     private var iconPaddingPx: Int = dp(11f).roundToInt()
+    private val touchHitSlopPx: Float = dp(8f)
 
     private val weightSprings = ArrayList<SpringAnimation>()
     private val pressSprings = ArrayList<SpringAnimation>()
@@ -112,39 +113,46 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
                 val p = (value / SPRING_SCALE).coerceIn(0f, 1f)
                 btn.pressProgress = p
                 btn.applyCornerRadiusForProgress()
-                btn.scaleY = 1f + 0.04f * p
+                btn.scaleY = 1f + 0.045f * p
                 btn.scaleX = 1f
-                if (btn.drawable != null) {
-                    val padDelta = (iconPaddingPx * 0.16f * p).roundToInt()
-                    val pad = (iconPaddingPx - padDelta).coerceAtLeast(dp(6f).roundToInt())
-                    if (btn.paddingLeft != pad) {
-                        btn.setPadding(pad, pad, pad, pad)
-                    }
-                }
             }
         }
         pressSprings.add(pressSpring)
 
+        var touchInside = false
         btn.setOnTouchListener { v, event ->
+            val inside = event.x >= -touchHitSlopPx && event.x <= v.width + touchHitSlopPx &&
+                event.y >= -touchHitSlopPx && event.y <= v.height + touchHitSlopPx
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    touchInside = true
                     setPressedButton(index)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (touchInside && !inside) {
+                        touchInside = false
+                        clearPressedButton()
+                    }
+                    true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val inside = event.x >= -dp(8f) && event.x <= v.width + dp(8f) &&
-                        event.y >= -dp(8f) && event.y <= v.height + dp(8f)
+                    val shouldClick = touchInside && inside
+                    touchInside = false
                     clearPressedButton()
-                    if (inside) {
+                    if (shouldClick) {
                         v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         v.performClick()
                     }
-                    return@setOnTouchListener true
+                    true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    touchInside = false
                     clearPressedButton()
+                    true
                 }
+                else -> false
             }
-            false
         }
 
         btn.setOnClickListener { onClick() }
@@ -159,7 +167,8 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
         this.buttonHeightPx = heightPx
         this.gapPx = gapPx
         this.iconPaddingPx = iconPaddingPx
-        for (btn in buttons) {
+        for (i in 0 until buttons.size) {
+            val btn = buttons[i]
             btn.setPadding(iconPaddingPx, iconPaddingPx, iconPaddingPx, iconPaddingPx)
             btn.applyCornerRadiusForProgress()
         }
@@ -179,38 +188,51 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     }
 
     private fun animateTargets() {
-        val visibleIndices = buttons.indices.filter { buttons[it].visibility == View.VISIBLE }
-        if (visibleIndices.isEmpty()) return
+        var visibleCount = 0
+        var posInVisible = -1
+        for (i in 0 until buttons.size) {
+            if (buttons[i].visibility == View.VISIBLE) {
+                if (i == pressedIndex) posInVisible = visibleCount
+                visibleCount++
+            }
+        }
+        if (visibleCount == 0) return
 
-        val posInVisible = visibleIndices.indexOf(pressedIndex)
+        // If the currently pressed button became GONE (e.g. track changed to one without like), reset cleanly
+        if (pressedIndex >= 0 && posInVisible < 0) {
+            pressedIndex = -1
+        }
+
         val hasLeftNeighbor = posInVisible > 0
-        val hasRightNeighbor = posInVisible >= 0 && posInVisible < visibleIndices.lastIndex
+        val hasRightNeighbor = posInVisible >= 0 && posInVisible < visibleCount - 1
 
-        for (i in buttons.indices) {
+        var vPos = 0
+        for (i in 0 until buttons.size) {
             val btn = buttons[i]
+            val isVisible = btn.visibility == View.VISIBLE
             val targetW: Float
             val targetPress: Float
 
-            if (pressedIndex < 0 || btn.visibility != View.VISIBLE) {
+            if (pressedIndex < 0 || !isVisible) {
                 targetW = btn.baseWeight
                 targetPress = 0f
             } else if (i == pressedIndex) {
-                val boost = if (visibleIndices.size > 1) 0.42f else 0f
+                val boost = if (visibleCount > 1) 0.42f else 0f
                 targetW = btn.baseWeight + boost
                 targetPress = 1f
             } else {
-                val vPos = visibleIndices.indexOf(i)
                 val dist = abs(vPos - posInVisible)
                 val shrink = when {
                     dist == 1 && hasLeftNeighbor && hasRightNeighbor -> 0.21f
                     dist == 1 -> 0.30f
-                    visibleIndices.size > 2 -> 0.12f / max(1, visibleIndices.size - 2)
+                    visibleCount > 2 -> 0.12f / max(1, visibleCount - 2)
                     else -> 0f
                 }
                 targetW = (btn.baseWeight - shrink).coerceAtLeast(0.58f)
                 targetPress = 0f
             }
 
+            if (isVisible) vPos++
             btn.targetWeight = targetW
             weightSprings[i].animateToFinalPosition(targetW * SPRING_SCALE)
             pressSprings[i].animateToFinalPosition(targetPress * SPRING_SCALE)
@@ -220,33 +242,46 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val height = buttonHeightPx + paddingTop + paddingBottom
-        val visible = buttons.filter { it.visibility == View.VISIBLE }
-        if (visible.isNotEmpty() && width > 0) {
-            val totalGap = gapPx * (visible.size - 1)
-            val availW = (width - paddingLeft - paddingRight - totalGap).coerceAtLeast(visible.size)
-            val totalWeight = visible.sumOf { it.currentWeight.toDouble() }.toFloat().coerceAtLeast(0.01f)
+
+        var visibleCount = 0
+        var totalWeight = 0.0
+        for (i in 0 until buttons.size) {
+            val btn = buttons[i]
+            if (btn.visibility == View.VISIBLE) {
+                visibleCount++
+                totalWeight += btn.currentWeight.toDouble()
+            }
+        }
+
+        if (visibleCount > 0 && width > 0) {
+            val totalGap = gapPx * (visibleCount - 1)
+            val availW = (width - paddingLeft - paddingRight - totalGap).coerceAtLeast(visibleCount)
+            val safeWeight = totalWeight.toFloat().coerceAtLeast(0.01f)
             var usedW = 0
-            visible.forEachIndexed { idx, btn ->
-                val w = if (idx == visible.lastIndex) {
+            var seen = 0
+            val heightSpec = MeasureSpec.makeMeasureSpec(buttonHeightPx, MeasureSpec.EXACTLY)
+            for (i in 0 until buttons.size) {
+                val btn = buttons[i]
+                if (btn.visibility != View.VISIBLE) continue
+                seen++
+                val w = if (seen == visibleCount) {
                     (availW - usedW).coerceAtLeast(1)
                 } else {
-                    (availW * (btn.currentWeight / totalWeight)).roundToInt().coerceAtLeast(1)
+                    (availW * (btn.currentWeight / safeWeight)).roundToInt().coerceAtLeast(1)
                 }
                 usedW += w
-                btn.measure(
-                    MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(buttonHeightPx, MeasureSpec.EXACTLY)
-                )
+                btn.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), heightSpec)
             }
         }
         setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val visible = buttons.filter { it.visibility == View.VISIBLE }
         var x = paddingLeft
         val top = paddingTop
-        for (btn in visible) {
+        for (i in 0 until buttons.size) {
+            val btn = buttons[i]
+            if (btn.visibility != View.VISIBLE) continue
             val bw = btn.measuredWidth
             val bh = btn.measuredHeight
             btn.layout(x, top, x + bw, top + bh)
@@ -255,8 +290,8 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun onDetachedFromWindow() {
-        for (s in weightSprings) s.cancel()
-        for (s in pressSprings) s.cancel()
+        for (i in 0 until weightSprings.size) weightSprings[i].cancel()
+        for (i in 0 until pressSprings.size) pressSprings[i].cancel()
         super.onDetachedFromWindow()
     }
 

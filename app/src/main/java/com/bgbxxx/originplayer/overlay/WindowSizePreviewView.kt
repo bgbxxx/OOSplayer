@@ -127,6 +127,30 @@ class WindowSizePreviewView(context: Context) : View(context) {
                     canvas.drawRoundRect(tmpRect, dp(16f * scale), dp(16f * scale), accentFillPaint)
                 }
             }
+            PlayerCardStyle.ARTWORK_GLASS -> {
+                val pillTopH = dp(18f * scale)
+                tmpRect.set(innerLeft, innerTop, innerLeft + innerW * 0.34f, innerTop + pillTopH)
+                canvas.drawRoundRect(tmpRect, pillTopH / 2f, pillTopH / 2f, skeletonPaint)
+
+                val pillH = dp(42f * scale).coerceAtMost(innerH * 0.32f)
+                val pillTop = innerBottom - pillH
+                val waveY = pillTop - dp(20f * scale)
+                val artistBottom = waveY - dp(14f * scale)
+                val barH1 = dp(13f * scale)
+                val barH2 = dp(9f * scale)
+                if (artistBottom > innerTop + pillTopH + dp(24f * scale)) {
+                    tmpRect.set(innerLeft, artistBottom - barH2 - dp(7f * scale) - barH1, innerLeft + innerW * 0.72f, artistBottom - barH2 - dp(7f * scale))
+                    canvas.drawRoundRect(tmpRect, barH1 / 2f, barH1 / 2f, skeletonPaint)
+                    tmpRect.set(innerLeft, artistBottom - barH2, innerLeft + innerW * 0.48f, artistBottom)
+                    canvas.drawRoundRect(tmpRect, barH2 / 2f, barH2 / 2f, skeletonPaint)
+                    drawWave(canvas, innerLeft, waveY, innerW, scale)
+                }
+
+                val centerCx = (innerLeft + innerRight) / 2f
+                val playW = dp(52f * scale)
+                tmpRect.set(centerCx - playW / 2f, pillTop, centerCx + playW / 2f, innerBottom)
+                canvas.drawRoundRect(tmpRect, dp(16f * scale), dp(16f * scale), accentFillPaint)
+            }
             PlayerCardStyle.VINYL -> {
                 val discSize = dp(64f * scale).coerceAtMost(innerW * 0.34f)
                 val cx = innerLeft + discSize / 2f
@@ -148,7 +172,7 @@ class WindowSizePreviewView(context: Context) : View(context) {
                 tmpRect.set(centerCx - dp(26f * scale), innerBottom - pillH, centerCx + dp(26f * scale), innerBottom)
                 canvas.drawRoundRect(tmpRect, dp(15f * scale), dp(15f * scale), accentFillPaint)
             }
-            else -> {
+            PlayerCardStyle.COMPACT -> {
                 val artSize = dp(60f * scale).coerceAtMost(innerW * 0.34f)
                 tmpRect.set(innerLeft, innerTop, innerLeft + artSize, innerTop + artSize)
                 canvas.drawRoundRect(tmpRect, dp(16f * scale), dp(16f * scale), skeletonPaint)
@@ -187,7 +211,10 @@ class WindowSizePreviewView(context: Context) : View(context) {
         val textW = badgeTextPaint.measureText(label)
         val badgeW = textW + dp(20f)
         val badgeH = dp(26f)
-        val badgeCx = s.cardRect.centerX()
+        val marginX = dp(12f)
+        val minCx = badgeW / 2f + marginX
+        val maxCx = (width - badgeW / 2f - marginX).coerceAtLeast(minCx)
+        val badgeCx = s.cardRect.centerX().coerceIn(minCx, maxCx)
         val badgeCy = if (s.cardRect.top - dp(26f) >= dp(28f)) {
             s.cardRect.top - dp(16f)
         } else {

@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class OverlayHostMode {
+private enum class OverlayHostMode {
     NONE,
     OVERLAY_ONLY,
     ACCESSIBILITY
@@ -34,11 +34,9 @@ object OverlayHostCoordinator {
 
     private var a11yService: EdgeAccessibilityService? = null
     private var mediaService: MediaHubService? = null
+    private var hostMode: OverlayHostMode = OverlayHostMode.NONE
     private var activeOwner: Any? = null
     private var activeManager: OverlayWindowManager? = null
-
-    private val _hostMode = MutableStateFlow(OverlayHostMode.NONE)
-    val hostMode: StateFlow<OverlayHostMode> = _hostMode.asStateFlow()
 
     private val _isHostActive = MutableStateFlow(false)
     val isHostActive: StateFlow<Boolean> = _isHostActive.asStateFlow()
@@ -49,8 +47,7 @@ object OverlayHostCoordinator {
     fun onAccessibilityConnected(service: EdgeAccessibilityService) {
         runOnMain {
             a11yService = service
-            _isLandscape.value =
-                service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            _isLandscape.value = queryDisplayLandscape(service)
             reconcileLocked(service)
         }
     }
@@ -67,8 +64,7 @@ object OverlayHostCoordinator {
     fun onMediaServiceConnected(service: MediaHubService) {
         runOnMain {
             mediaService = service
-            _isLandscape.value =
-                service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            _isLandscape.value = queryDisplayLandscape(service)
             reconcileLocked(service)
         }
     }
@@ -91,9 +87,9 @@ object OverlayHostCoordinator {
 
     fun reconcile(context: Context? = null) {
         runOnMain {
-            if (context != null) {
-                _isLandscape.value =
-                    context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            // Never overwrite _isLandscape from non-UI contexts like TileService; activeManager reads real display bounds
+            if (activeManager == null && context != null) {
+                _isLandscape.value = queryDisplayLandscape(context)
             }
             reconcileLocked(context)
         }
@@ -105,6 +101,30 @@ object OverlayHostCoordinator {
         } else {
             mainHandler.post(block)
         }
+    }
+
+    private fun queryDisplayLandscape(context: Context): Boolean {
+        val wmLandscape = runCatching {
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val winCtx = if (display != null) {
+                context.createWindowContext(
+                    display,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    null
+                )
+            } else {
+                context
+            }
+            val wm = winCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val bounds = wm?.currentWindowMetrics?.bounds
+            if (bounds != null && bounds.width() != bounds.height()) {
+                bounds.width() > bounds.height()
+            } else {
+                null
+            }
+        }.getOrNull()
+        return wmLandscape ?: (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
     }
 
     private fun buildOverlayWindowContext(service: Context): Context {
@@ -146,7 +166,7 @@ object OverlayHostCoordinator {
             }
         }
 
-        if (_hostMode.value == desiredMode && activeOwner === desiredOwner) {
+        if (hostMode == desiredMode && activeOwner === desiredOwner) {
             activeManager?.refreshEnvironment()
             return
         }
@@ -159,36 +179,35 @@ object OverlayHostCoordinator {
             OverlayHostMode.ACCESSIBILITY -> {
                 val svc = a11y!!
                 val mgr = OverlayWindowManager(
-                    windowContext = svc,
+                    appOverlayWindowContext = buildOverlayWindowContext(svc),
+                    a11yWindowContext = svc,
                     appContext = svc.applicationContext,
                     prefs = PlayerPrefs(svc),
-                    canUseA11yOverlay = true,
                     screenshotProvider = { cb -> svc.captureScreenForBlur(cb) }
                 )
                 activeOwner = svc
                 activeManager = mgr
-                _hostMode.value = OverlayHostMode.ACCESSIBILITY
+                hostMode = OverlayHostMode.ACCESSIBILITY
                 _isHostActive.value = true
                 mgr.start()
             }
             OverlayHostMode.OVERLAY_ONLY -> {
                 val svc = media!!
-                val winCtx = buildOverlayWindowContext(svc)
                 val mgr = OverlayWindowManager(
-                    windowContext = winCtx,
+                    appOverlayWindowContext = buildOverlayWindowContext(svc),
+                    a11yWindowContext = null,
                     appContext = svc.applicationContext,
                     prefs = PlayerPrefs(svc),
-                    canUseA11yOverlay = false,
                     screenshotProvider = null
                 )
                 activeOwner = svc
                 activeManager = mgr
-                _hostMode.value = OverlayHostMode.OVERLAY_ONLY
+                hostMode = OverlayHostMode.OVERLAY_ONLY
                 _isHostActive.value = true
                 mgr.start()
             }
             OverlayHostMode.NONE -> {
-                _hostMode.value = OverlayHostMode.NONE
+                hostMode = OverlayHostMode.NONE
                 _isHostActive.value = false
             }
         }

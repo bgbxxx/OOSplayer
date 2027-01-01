@@ -22,10 +22,17 @@ class BackdropBlurView(context: Context) : FrameLayout(context) {
     private val imageView = ImageView(context)
     private val scrimView = View(context)
     private val lensMatrix = Matrix()
+    private val scrimGradient = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT)
+    )
 
     private var matrixLensMode: Boolean = false
     private var lastBitmapIdentity: Long = 0L
     private var lastBlurPx: Float = -1f
+    private var lastScrimTop: Int = 0
+    private var lastScrimBottom: Int = 0
+    private var hasScrimApplied: Boolean = false
 
     init {
         isClickable = false
@@ -76,13 +83,20 @@ class BackdropBlurView(context: Context) : FrameLayout(context) {
             }
         }
 
-        if (scrimTopColor == scrimBottomColor) {
-            scrimView.setBackgroundColor(scrimTopColor)
-        } else {
-            scrimView.background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(scrimTopColor, scrimBottomColor)
-            )
+        if (!hasScrimApplied || scrimTopColor != lastScrimTop || scrimBottomColor != lastScrimBottom) {
+            hasScrimApplied = true
+            lastScrimTop = scrimTopColor
+            lastScrimBottom = scrimBottomColor
+            if (scrimTopColor == scrimBottomColor) {
+                scrimView.setBackgroundColor(scrimTopColor)
+            } else {
+                scrimGradient.colors = intArrayOf(scrimTopColor, scrimBottomColor)
+                if (scrimView.background !== scrimGradient) {
+                    scrimView.background = scrimGradient
+                } else {
+                    scrimGradient.invalidateSelf()
+                }
+            }
         }
     }
 
@@ -97,6 +111,9 @@ class BackdropBlurView(context: Context) : FrameLayout(context) {
     fun clear() {
         lastBitmapIdentity = 0L
         lastBlurPx = -1f
+        hasScrimApplied = false
+        lastScrimTop = 0
+        lastScrimBottom = 0
         imageView.setRenderEffect(null)
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE

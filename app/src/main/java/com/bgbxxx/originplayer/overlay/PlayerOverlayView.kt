@@ -104,13 +104,28 @@ class PlayerOverlayView(
     private val playerSwitchBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private val playerSwitchBadgeBg = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
 
+    private var scrubPreviewFraction: Float? = null
+
     // Standard seek bar (used in COMPACT, ORIGIN_CARD, ARTWORK_GLASS, VINYL)
-    private val seekBar = WavySeekBarView(context) { fraction ->
-        val dur = currentSession?.durationMs ?: 0L
-        if (dur > 0L) {
-            MediaHubService.seekTo((dur * fraction).toLong())
+    private val seekBar = WavySeekBarView(
+        context = context,
+        onScrubPreview = { previewFrac ->
+            scrubPreviewFraction = previewFrac
+            val dur = currentSession?.durationMs ?: 0L
+            if (previewFrac != null && dur > 0L) {
+                posTimeView.text = formatDuration((dur * previewFrac).toLong())
+            } else {
+                refreshPlaybackProgress()
+            }
+        },
+        onSeekCommitted = { fraction ->
+            scrubPreviewFraction = null
+            val dur = currentSession?.durationMs ?: 0L
+            if (dur > 0L) {
+                MediaHubService.seekTo((dur * fraction).toLong(), currentSession?.packageName)
+            }
         }
-    }
+    )
     private val posTimeView = TextView(context)
     private val durTimeView = TextView(context)
 
@@ -136,6 +151,11 @@ class PlayerOverlayView(
     private val cardBg = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
     }
+    // Drawn on cardShell.foreground so the border stays crisp over ARTWORK_GLASS & AOSP fallback backdrops
+    private val cardBorderDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(Color.TRANSPARENT)
+    }
     val windowBackgroundDrawable: GradientDrawable = cardBg
 
     private val sourcePillBg = GradientDrawable()
@@ -155,8 +175,14 @@ class PlayerOverlayView(
     private var lastDisplayedArtIdentity: Long = 0L
     private var lastDisplayedArtBitmap: Bitmap? = null
     private var liveBlurActive: Boolean = true
+    private var systemBlurEnabled: Boolean = true
     private var layoutInitialized: Boolean = false
     private var isDismissing: Boolean = false
+    private var tickerScheduled: Boolean = false
+    private var miniProgressPostPending: Boolean = false
+    private var pendingMiniProgressFraction: Float = 0f
+    private var cardCornerRadiusPx: Float = -1f
+    private var artCornerRadiusPx: Float = -1f
 
     private var optimisticLikeTarget: Boolean? = null
     private var optimisticLikeTrackKey: String? = null
@@ -192,12 +218,33 @@ class PlayerOverlayView(
     private val dismissVelocityPxPerSec = dp(320f)
     private val dismissMinDragPx = dp(40f)
 
+    private val startEnterRunnable = Runnable { startFullscreenEnterAnimation() }
+
+    private val miniProgressRetryRunnable = Runnable {
+        miniProgressPostPending = false
+        if (isAttachedToWindow && !isDismissing) {
+            updateMiniProgress(pendingMiniProgressFraction)
+        }
+    }
+
     private val positionTicker = object : Runnable {
         override fun run() {
+            tickerScheduled = false
             refreshPlaybackProgress()
-            if (isAttachedToWindow && !isDismissing) {
-                mainHandler.postDelayed(this, 450L)
+            syncPositionTicker()
+        }
+    }
+
+    private fun syncPositionTicker() {
+        val shouldTick = isAttachedToWindow && !isDismissing && currentSession?.isPlaying == true
+        if (shouldTick) {
+            if (!tickerScheduled) {
+                tickerScheduled = true
+                mainHandler.postDelayed(positionTicker, 450L)
             }
+        } else if (tickerScheduled) {
+            mainHandler.removeCallbacks(positionTicker)
+            tickerScheduled = false
         }
     }
 
@@ -218,7 +265,8 @@ class PlayerOverlayView(
         audioOutputBtn.setOnClickListener {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (AudioOutputHelper.openOutputSwitcher(context, currentSession?.packageName)) {
-                animateDismiss(0f)
+                // Keep ORIGIN_CARD alive under floating MediaRouter2 output sheet; Settings/BT launches close it via onStop()
+                if (!isFullscreenMode) animateDismiss(0f)
             }
         }
         audioOutputBtn.setOnLongClickListener {
@@ -231,6 +279,13 @@ class PlayerOverlayView(
     private fun buildRootHierarchy() {
         cardShell.clipToOutline = true
         cardShell.isClickable = true
+        cardShell.foreground = cardBorderDrawable
+        cardShell.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val r = cardCornerRadiusPx.coerceAtLeast(0f)
+                outline.setRoundRect(0, 0, view.width, view.height, r)
+            }
+        }
 
         cardBackdrop.visibility = View.GONE
         cardShell.addView(
@@ -273,7 +328,7 @@ class PlayerOverlayView(
     }
 
     private fun startFullscreenEnterAnimation() {
-        if (!isFullscreenMode) return
+        if (!isFullscreenMode || !isAttachedToWindow || isDismissing) return
         enterAnimator?.cancel()
         val startOffset = dp(26f) * outwardSign
         val curve = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
@@ -308,21 +363,46 @@ class PlayerOverlayView(
         cardShell.scaleX = 1f
         cardShell.scaleY = 1f
         cardShell.translationX = 0f
+        if (!isDismissing) {
+            onBlurFractionChanged(1f)
+        }
+    }
+
+    /**
+     * Releases all ImageView Bitmap references and RenderEffects immediately before a caller
+     * recycles any screenshot backdrop Bitmap.
+     */
+    fun clearBackdrops() {
+        artView.animate().cancel()
+        artView.alpha = 1f
+        artView.setImageDrawable(null)
+        artPreviousView.setImageDrawable(null)
+        artPreviousView.visibility = View.GONE
+        vinylDiscView?.setAlbumArt(null)
+        cardBackdrop.clear()
+        fullscreenBackdrop.clear()
+        lastDisplayedArtBitmap = null
+        lastDisplayedArtIdentity = 0L
+        currentSession = null
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        mainHandler.removeCallbacks(positionTicker)
-        mainHandler.postDelayed(positionTicker, 450L)
+        syncPositionTicker()
         rescheduleAutoHide()
         updateFloatingLensOffset(0f)
         if (isFullscreenMode) {
-            post { startFullscreenEnterAnimation() }
+            removeCallbacks(startEnterRunnable)
+            post(startEnterRunnable)
         }
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(startEnterRunnable)
+        miniProgressTrack?.removeCallbacks(miniProgressRetryRunnable)
+        miniProgressPostPending = false
         mainHandler.removeCallbacks(positionTicker)
+        tickerScheduled = false
         mainHandler.removeCallbacks(optimisticLikeRevertRunnable)
         mainHandler.removeCallbacks(autoHideRunnable)
         optimisticLikeTarget = null
@@ -333,12 +413,10 @@ class PlayerOverlayView(
         snapBackAnimator = null
         cardBgColorAnimator?.cancel()
         cardBgColorAnimator = null
-        artView.animate().cancel()
         dismissCancelledByDetach = true
         dismissAnimator?.cancel()
         dismissAnimator = null
-        cardBackdrop.clear()
-        fullscreenBackdrop.clear()
+        clearBackdrops()
         resetRawVelocity()
         super.onDetachedFromWindow()
     }
@@ -443,6 +521,7 @@ class PlayerOverlayView(
         if (isDismissing) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                finishEnterAnimationIfRunning()
                 snapBackAnimator?.cancel()
                 downOutsideCard = isFullscreenMode && !isPointInsideCardShell(event.x, event.y)
                 dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
@@ -480,6 +559,7 @@ class PlayerOverlayView(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                finishEnterAnimationIfRunning()
                 snapBackAnimator?.cancel()
                 downOutsideCard = isFullscreenMode && !isPointInsideCardShell(event.x, event.y)
                 dragStartRawX = event.rawX - currentDragOffsetOutward * outwardSign
@@ -551,9 +631,13 @@ class PlayerOverlayView(
         draggingCard = false
         downOutsideCard = false
         buttonGroup.clearPressedButton()
+        removeCallbacks(startEnterRunnable)
+        enterAnimator?.cancel()
+        enterAnimator = null
         snapBackAnimator?.cancel()
         snapBackAnimator = null
         mainHandler.removeCallbacks(positionTicker)
+        tickerScheduled = false
         mainHandler.removeCallbacks(autoHideRunnable)
         onDismissStarted()
 
@@ -644,6 +728,12 @@ class PlayerOverlayView(
     private fun configureCommonMetadataViews() {
         artContainer.clipToOutline = true
         artContainer.isClickable = true
+        artContainer.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val r = artCornerRadiusPx.coerceAtLeast(0f)
+                outline.setRoundRect(0, 0, view.width, view.height, r)
+            }
+        }
         artContainer.setOnClickListener { openActivePlayerApp() }
 
         artPreviousView.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -708,17 +798,23 @@ class PlayerOverlayView(
         prevBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
             iconRes = R.drawable.ic_md3_skip_previous
-        ) { MediaHubService.skipPrevious() }
+        ) {
+            MediaHubService.skipPrevious(currentSession?.packageName)
+        }
 
         playPauseBtn = buttonGroup.addExpressiveButton(
             baseWeight = playWeight,
             iconRes = R.drawable.ic_md3_play
-        ) { MediaHubService.togglePlayPause() }
+        ) {
+            MediaHubService.togglePlayPause(currentSession?.packageName)
+        }
 
         nextBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
             iconRes = R.drawable.ic_md3_skip_next
-        ) { MediaHubService.skipNext() }
+        ) {
+            MediaHubService.skipNext(currentSession?.packageName)
+        }
 
         likeBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
@@ -762,14 +858,18 @@ class PlayerOverlayView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(
-            sourcePill,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+        val pillHolder = FrameLayout(context).apply {
+            addView(
+                sourcePill,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                }
             )
+        }
+        row.addView(
+            pillHolder,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
-        row.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         row.addView(audioOutputBtn)
         return row
     }
@@ -1081,7 +1181,7 @@ class PlayerOverlayView(
             contentDescription = context.getString(R.string.cd_previous)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                MediaHubService.skipPrevious()
+                MediaHubService.skipPrevious(currentSession?.packageName)
             }
         }
         val playIv = ImageView(context).apply {
@@ -1091,7 +1191,7 @@ class PlayerOverlayView(
             contentDescription = context.getString(R.string.cd_play_pause)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                MediaHubService.togglePlayPause()
+                MediaHubService.togglePlayPause(currentSession?.packageName)
             }
         }
         val nextIv = ImageView(context).apply {
@@ -1101,7 +1201,7 @@ class PlayerOverlayView(
             contentDescription = context.getString(R.string.cd_next)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                MediaHubService.skipNext()
+                MediaHubService.skipNext(currentSession?.packageName)
             }
         }
         miniPrevBtn = prevIv
@@ -1136,18 +1236,18 @@ class PlayerOverlayView(
         sessionIndex: Int = 1,
         sessionCount: Int = 1,
         liveBlurActive: Boolean = true,
-        outputType: AudioOutputType = currentOutputType
+        outputType: AudioOutputType = currentOutputType,
+        systemBlurEnabled: Boolean = liveBlurActive
     ) {
-        val layoutDirty = !layoutInitialized ||
-            currentSettings.scaleFactor != settings.scaleFactor ||
-            (currentSession?.isPlaying != session?.isPlaying) ||
-            (currentSession?.hasLikeAction != session?.hasLikeAction)
+        val scaleChanged = !layoutInitialized || currentSettings.scaleFactor != settings.scaleFactor
+        val playingChanged = currentSession?.isPlaying != session?.isPlaying
         val autoHideChanged = currentSettings.autoHideSeconds != settings.autoHideSeconds
 
         currentSettings = settings
         currentSession = session
         currentOutputType = outputType
         this.liveBlurActive = liveBlurActive
+        this.systemBlurEnabled = systemBlurEnabled
         reconcileOptimisticLike(session)
 
         val palette = PlayerThemeResolver.resolve(
@@ -1158,12 +1258,22 @@ class PlayerOverlayView(
         )
         currentPalette = palette
         applyPalette(palette, session, sessionIndex, sessionCount, settings)
-        if (layoutDirty) {
+        if (scaleChanged) {
             applyLayoutMetrics()
+        } else if (playingChanged) {
+            updatePlayPauseCornerShape(settings.scaleFactor.coerceIn(0.75f, 1.25f), session?.isPlaying == true)
         }
         if (autoHideChanged) {
             rescheduleAutoHide()
         }
+        syncPositionTicker()
+    }
+
+    private fun updatePlayPauseCornerShape(scale: Float, isPlaying: Boolean) {
+        val btn = playPauseBtn ?: return
+        val pillRadius = btn.height.takeIf { it > 0 }?.div(2f) ?: dp(22f * scale)
+        btn.restingCornerRadiusPx = if (isPlaying) dp(15f * scale) else pillRadius
+        btn.applyCornerRadiusForProgress()
     }
 
     private fun updateCardBackgroundColor(targetColor: Int) {
@@ -1190,6 +1300,7 @@ class PlayerOverlayView(
     }
 
     private fun updateBackdrops(palette: PlayerPalette, session: MediaSessionSnapshot?, settings: PlayerSettings) {
+        val blurOffByUser = settings.blurRadiusDp <= 0
         val blurPx = dp(settings.blurRadiusDp.coerceIn(0, 40).toFloat())
         val fallbackMode = settings.blurFallbackMode
 
@@ -1203,18 +1314,27 @@ class PlayerOverlayView(
                         scrimTopColor = ColorUtils.setAlphaComponent(Color.BLACK, 84)
                     )
                 }
-                fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR && screenshotBackdrop != null && !screenshotBackdrop.isRecycled -> {
+                blurOffByUser -> {
+                    fullscreenBackdrop.setBackdrop(
+                        bitmap = null,
+                        blurRadiusPx = 0f,
+                        scrimTopColor = ColorUtils.setAlphaComponent(Color.BLACK, 160)
+                    )
+                }
+                !systemBlurEnabled && fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR &&
+                    screenshotBackdrop != null && !screenshotBackdrop.isRecycled -> {
                     fullscreenBackdrop.setBackdrop(
                         bitmap = screenshotBackdrop,
-                        blurRadiusPx = blurPx.coerceAtLeast(dp(14f)),
+                        blurRadiusPx = blurPx.coerceAtLeast(dp(8f)),
                         scrimTopColor = ColorUtils.setAlphaComponent(Color.BLACK, 118)
                     )
                 }
-                (fallbackMode == BlurFallbackMode.ALBUM_AMBIENT || fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR) &&
+                !systemBlurEnabled &&
+                    (fallbackMode == BlurFallbackMode.ALBUM_AMBIENT || fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR) &&
                     session?.albumArt != null && !session.albumArt.isRecycled -> {
                     fullscreenBackdrop.setBackdrop(
                         bitmap = session.albumArt,
-                        blurRadiusPx = dp(34f),
+                        blurRadiusPx = (blurPx * 1.2f).coerceIn(dp(6f), dp(42f)),
                         scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 138),
                         scrimBottomColor = ColorUtils.setAlphaComponent(Color.BLACK, 196)
                     )
@@ -1231,13 +1351,12 @@ class PlayerOverlayView(
             return
         }
 
-        // Floating card backdrop: ARTWORK_GLASS always renders blurred album art inside card;
-        // other floating styles use cardBackdrop only as AOSP fallback when !liveBlurActive.
+        // ARTWORK_GLASS always shows album art inside the card (crisp dimmed if blurRadiusDp == 0)
         if (cardStyle == PlayerCardStyle.ARTWORK_GLASS && session?.albumArt != null && !session.albumArt.isRecycled) {
             cardBackdrop.visibility = View.VISIBLE
             cardBackdrop.setBackdrop(
                 bitmap = session.albumArt,
-                blurRadiusPx = dp(12f),
+                blurRadiusPx = if (blurOffByUser) 0f else (blurPx * 0.55f).coerceIn(dp(4f), dp(22f)),
                 scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 108),
                 scrimBottomColor = ColorUtils.setAlphaComponent(Color.BLACK, 212),
                 useMatrixLens = false
@@ -1245,13 +1364,18 @@ class PlayerOverlayView(
             return
         }
 
-        if (!liveBlurActive && fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR &&
+        if (blurOffByUser) {
+            cardBackdrop.visibility = View.GONE
+            return
+        }
+
+        if (!systemBlurEnabled && fallbackMode == BlurFallbackMode.SCREENSHOT_BLUR &&
             screenshotBackdrop != null && !screenshotBackdrop.isRecycled
         ) {
             cardBackdrop.visibility = View.VISIBLE
             cardBackdrop.setBackdrop(
                 bitmap = screenshotBackdrop,
-                blurRadiusPx = blurPx.coerceAtLeast(dp(12f)),
+                blurRadiusPx = blurPx.coerceAtLeast(dp(8f)),
                 scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 172),
                 useMatrixLens = true
             )
@@ -1259,13 +1383,13 @@ class PlayerOverlayView(
             return
         }
 
-        if (!liveBlurActive && fallbackMode == BlurFallbackMode.ALBUM_AMBIENT &&
+        if (!systemBlurEnabled && fallbackMode == BlurFallbackMode.ALBUM_AMBIENT &&
             session?.albumArt != null && !session.albumArt.isRecycled
         ) {
             cardBackdrop.visibility = View.VISIBLE
             cardBackdrop.setBackdrop(
                 bitmap = session.albumArt,
-                blurRadiusPx = dp(26f),
+                blurRadiusPx = (blurPx * 1.1f).coerceIn(dp(6f), dp(36f)),
                 scrimTopColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 162),
                 scrimBottomColor = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, 212),
                 useMatrixLens = false
@@ -1356,13 +1480,13 @@ class PlayerOverlayView(
         }
         val targetSurface = ColorUtils.setAlphaComponent(palette.surfaceIslandArgb, surfaceAlpha)
         cardBg.cornerRadius = cornerPx
-        cardBg.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 72))
+        cardBorderDrawable.cornerRadius = cornerPx
+        cardBorderDrawable.setStroke(dp(1.2f).roundToInt(), ColorUtils.setAlphaComponent(0xFFFFFFFF.toInt(), 72))
         updateCardBackgroundColor(targetSurface)
 
-        cardShell.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
-            }
+        if (abs(cardCornerRadiusPx - cornerPx) >= 0.5f) {
+            cardCornerRadiusPx = cornerPx
+            cardShell.invalidateOutline()
         }
 
         val pillFill = if (cardStyle == PlayerCardStyle.ARTWORK_GLASS) {
@@ -1561,7 +1685,12 @@ class PlayerOverlayView(
         }
         val pos = session.currentEstimatedPositionMs()
         val dur = session.durationMs
-        posTimeView.text = formatDuration(pos)
+        val displayedPos = if (dur > 0L) {
+            scrubPreviewFraction?.let { (dur * it).toLong() } ?: pos
+        } else {
+            pos
+        }
+        posTimeView.text = formatDuration(displayedPos)
         durTimeView.text = if (dur > 0L) formatDuration(dur) else "--:--"
         val frac = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
         seekBar.setPlaybackState(frac, playing = session.isPlaying, canSeek = dur > 0L)
@@ -1571,9 +1700,13 @@ class PlayerOverlayView(
     private fun updateMiniProgress(fraction: Float) {
         val track = miniProgressTrack ?: return
         val fill = miniProgressFill ?: return
+        pendingMiniProgressFraction = fraction
         val totalW = track.width
         if (totalW <= 0) {
-            track.post { updateMiniProgress(fraction) }
+            if (isAttachedToWindow && !isDismissing && !miniProgressPostPending) {
+                miniProgressPostPending = true
+                track.post(miniProgressRetryRunnable)
+            }
             return
         }
         val targetW = (totalW * fraction.coerceIn(0f, 1f)).roundToInt()
@@ -1628,10 +1761,9 @@ class PlayerOverlayView(
     }
 
     private fun applyArtRoundedOutline(radiusPx: Float) {
-        artContainer.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-            }
+        if (abs(artCornerRadiusPx - radiusPx) >= 0.5f) {
+            artCornerRadiusPx = radiusPx
+            artContainer.invalidateOutline()
         }
     }
 
@@ -1642,6 +1774,11 @@ class PlayerOverlayView(
         btn.layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
             if (marginStartDp > 0f) marginStart = dp(marginStartDp * scale).roundToInt()
         }
+    }
+
+    private fun floatingUnitBtnWidthPx(padPx: Int, scale: Float): Int {
+        val innerW = (layoutSpec.cardRect.width() - padPx * 2f).coerceAtLeast(dp(160f))
+        return ((innerW - dp(7f * scale) * 3f) / 4.44f).roundToInt()
     }
 
     private fun applyCompactMetrics(scale: Float) {
@@ -1670,7 +1807,7 @@ class PlayerOverlayView(
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
-        applyStandardButtonMetrics(scale, btnHeightDp = 48f, topMarginDp = 10f)
+        applyStandardButtonMetrics(scale, btnHeightDp = 48f, topMarginDp = 10f, maxSquareHeightPx = floatingUnitBtnWidthPx(pad, scale))
     }
 
     private fun applyArtworkGlassMetrics(scale: Float) {
@@ -1691,7 +1828,7 @@ class PlayerOverlayView(
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
-        applyStandardButtonMetrics(scale, btnHeightDp = 48f, topMarginDp = 10f)
+        applyStandardButtonMetrics(scale, btnHeightDp = 48f, topMarginDp = 10f, maxSquareHeightPx = floatingUnitBtnWidthPx(pad, scale))
     }
 
     private fun applyVinylMetrics(scale: Float) {
@@ -1717,7 +1854,7 @@ class PlayerOverlayView(
         }
         posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
         durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f * scale)
-        applyStandardButtonMetrics(scale, btnHeightDp = 46f, topMarginDp = 8f)
+        applyStandardButtonMetrics(scale, btnHeightDp = 46f, topMarginDp = 8f, maxSquareHeightPx = floatingUnitBtnWidthPx(pad, scale))
     }
 
     private fun applyOriginCardMetrics(scale: Float) {

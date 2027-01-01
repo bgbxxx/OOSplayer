@@ -2,12 +2,12 @@ package com.bgbxxx.originplayer.overlay
 
 import android.animation.ObjectAnimator
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
-import android.util.TypedValue
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.animation.LinearInterpolator
@@ -18,16 +18,19 @@ import com.bgbxxx.originplayer.R
 
 /**
  * Circular rotating vinyl record view for PlayerCardStyle.VINYL.
- * Smoothly rotates while playing and freezes cleanly on pause or detach.
+ * Rotates only the inner album art & vinyl groove rotor while keeping the circular clip
+ * container and placeholder note stationary. Automatically pauses when paused or hidden.
  */
 class VinylDiscView(context: Context) : FrameLayout(context) {
 
+    private val discRotor = FrameLayout(context)
     private val artView = ImageView(context)
     private val placeholderIcon = ImageView(context)
     private val grooveOverlay = GrooveOverlayView(context)
 
     private var spinAnimator: ObjectAnimator? = null
     private var playing: Boolean = false
+    private var windowVisible: Boolean = true
     private var lastArtIdentity: Long = 0L
 
     init {
@@ -42,21 +45,25 @@ class VinylDiscView(context: Context) : FrameLayout(context) {
         }
 
         artView.scaleType = ImageView.ScaleType.CENTER_CROP
-        addView(artView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        discRotor.addView(artView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        discRotor.addView(grooveOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(discRotor, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         placeholderIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
         placeholderIcon.setImageResource(R.drawable.ic_md3_music_note)
-        val pad = dp(18f).toInt()
-        placeholderIcon.setPadding(pad, pad, pad, pad)
         addView(placeholderIcon, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
 
-        addView(grooveOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val pad = (minOf(w, h) * 0.28f).toInt().coerceAtLeast(8)
+        placeholderIcon.setPadding(pad, pad, pad, pad)
     }
 
     fun setColors(accentArgb: Int, surfacePillArgb: Int) {
         setBackgroundColor(surfacePillArgb)
         placeholderIcon.imageTintList =
-            android.content.res.ColorStateList.valueOf(ColorUtils.setAlphaComponent(accentArgb, 190))
+            ColorStateList.valueOf(ColorUtils.setAlphaComponent(accentArgb, 190))
         grooveOverlay.setColors(accentArgb, surfacePillArgb)
     }
 
@@ -85,23 +92,29 @@ class VinylDiscView(context: Context) : FrameLayout(context) {
     }
 
     fun setPlaying(isPlaying: Boolean) {
-        if (playing == isPlaying && (spinAnimator != null) == isPlaying) return
+        val actuallySpinning = spinAnimator?.let { it.isRunning && !it.isPaused } == true
+        if (playing == isPlaying && actuallySpinning == (isPlaying && isAttachedToWindow && windowVisible)) {
+            return
+        }
         playing = isPlaying
         syncSpinAnimator()
     }
 
     private fun syncSpinAnimator() {
-        if (!isAttachedToWindow || !playing) {
-            spinAnimator?.pause()
+        val shouldSpin = isAttachedToWindow && windowVisible && playing
+        if (!shouldSpin) {
             if (!isAttachedToWindow) {
                 spinAnimator?.cancel()
                 spinAnimator = null
+            } else {
+                spinAnimator?.pause()
             }
             return
         }
         val existing = spinAnimator
         if (existing == null) {
-            spinAnimator = ObjectAnimator.ofFloat(this, View.ROTATION, rotation, rotation + 360f).apply {
+            val startRot = discRotor.rotation % 360f
+            spinAnimator = ObjectAnimator.ofFloat(discRotor, View.ROTATION, startRot, startRot + 360f).apply {
                 duration = 11_000L
                 repeatCount = ObjectAnimator.INFINITE
                 interpolator = LinearInterpolator()
@@ -119,14 +132,19 @@ class VinylDiscView(context: Context) : FrameLayout(context) {
         syncSpinAnimator()
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == View.VISIBLE)
+        syncSpinAnimator()
+    }
+
     override fun onDetachedFromWindow() {
         spinAnimator?.cancel()
         spinAnimator = null
+        artView.setImageDrawable(null)
+        lastArtIdentity = 0L
         super.onDetachedFromWindow()
     }
-
-    private fun dp(value: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 
     private class GrooveOverlayView(context: Context) : View(context) {
         private val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -1,11 +1,13 @@
 package com.bgbxxx.originplayer.ui
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -33,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ButtonDefaults
@@ -108,6 +111,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        window.isNavigationBarContrastEnforced = false
         prefs = PlayerPrefs(this)
 
         setContent {
@@ -118,11 +122,22 @@ class MainActivity : ComponentActivity() {
 
 private data class PermissionState(
     val notificationAccessGranted: Boolean,
+    val notificationEnabledInSettings: Boolean,
     val accessibilityGranted: Boolean,
     val accessibilityEnabledInSettings: Boolean,
     val overlayAccessGranted: Boolean,
     val batteryUnrestricted: Boolean
 )
+
+private fun isPackageEnabledInSecureList(flattenedList: String, packageName: String): Boolean {
+    if (flattenedList.isBlank()) return false
+    return flattenedList.split(':').any { entry ->
+        val trimmed = entry.trim()
+        if (trimmed.isEmpty()) return@any false
+        ComponentName.unflattenFromString(trimmed)?.packageName == packageName ||
+            trimmed.startsWith("$packageName/")
+    }
+}
 
 private fun readPermissionState(context: Context): PermissionState {
     val pkg = context.packageName
@@ -135,13 +150,29 @@ private fun readPermissionState(context: Context): PermissionState {
         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
     ).orEmpty()
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val notifInSettings = isPackageEnabledInSecureList(listeners, pkg)
     return PermissionState(
-        notificationAccessGranted = listeners.contains(pkg),
+        notificationAccessGranted = MediaHubService.isConnected.value,
+        notificationEnabledInSettings = notifInSettings,
         accessibilityGranted = EdgeAccessibilityService.isRunning.value,
-        accessibilityEnabledInSettings = accessibility.contains(pkg),
+        accessibilityEnabledInSettings = isPackageEnabledInSecureList(accessibility, pkg),
         overlayAccessGranted = Settings.canDrawOverlays(context),
         batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(pkg) == true
     )
+}
+
+private fun openSettingsWithFallback(context: Context, intent: Intent) {
+    val opened = runCatching { context.startActivity(intent) }.isSuccess
+    if (!opened) {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                )
+            )
+        }
+    }
 }
 
 @Composable
@@ -152,6 +183,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val settings by prefs.settings.collectAsStateWithLifecycle()
     val sessions by MediaHubService.sessions.collectAsStateWithLifecycle()
     val selectedPkg by MediaHubService.selectedPackage.collectAsStateWithLifecycle()
+    val mediaConnected by MediaHubService.isConnected.collectAsStateWithLifecycle()
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsStateWithLifecycle()
     val overlayHostActive by OverlayHostCoordinator.isHostActive.collectAsStateWithLifecycle()
     val keyboardVisible by EdgeAccessibilityService.isKeyboardVisible.collectAsStateWithLifecycle()
@@ -165,11 +197,11 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     var themeRefreshTick by remember { mutableIntStateOf(0) }
     var updateUiState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
 
-    fun triggerUpdateCheck() {
+    fun triggerUpdateCheck(forceRefresh: Boolean) {
         if (updateUiState is UpdateUiState.Checking) return
         updateUiState = UpdateUiState.Checking
         coroutineScope.launch {
-            val result = AppUpdater.checkLatestRelease(context)
+            val result = AppUpdater.checkLatestRelease(context, forceRefresh = forceRefresh)
             updateUiState = result.fold(
                 onSuccess = { release ->
                     if (release.isUpdateAvailable) UpdateUiState.Available(release)
@@ -189,14 +221,26 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     }
 
     LaunchedEffect(Unit) {
-        triggerUpdateCheck()
+        triggerUpdateCheck(forceRefresh = false)
     }
 
-    DisposableEffect(lifecycleOwner, a11yRunning) {
+    LaunchedEffect(a11yRunning, mediaConnected) {
+        permissions = readPermissionState(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    permissions = readPermissionState(context)
+                    val state = readPermissionState(context)
+                    permissions = state
+                    if (state.notificationEnabledInSettings && !state.notificationAccessGranted) {
+                        runCatching {
+                            NotificationListenerService.requestRebind(
+                                ComponentName(context.applicationContext, MediaHubService::class.java)
+                            )
+                        }
+                    }
                     OverlayHostCoordinator.reconcile(context)
                     themeRefreshTick++
                 }
@@ -228,9 +272,11 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
 
     val accent = Color(settingsPalette.accentArgb)
     val onAccent = Color(settingsPalette.onAccentArgb)
-    val bg = Color(ColorUtils.blendARGB(settingsPalette.surfaceIslandArgb, android.graphics.Color.BLACK, 0.35f))
-    val cardBg = Color(settingsPalette.surfaceIslandArgb)
-    val surfaceVariantBg = Color(settingsPalette.surfacePillArgb)
+    val opaqueIsland = ColorUtils.setAlphaComponent(settingsPalette.surfaceIslandArgb, 255)
+    val opaquePill = ColorUtils.setAlphaComponent(settingsPalette.surfacePillArgb, 255)
+    val bg = Color(ColorUtils.blendARGB(opaqueIsland, android.graphics.Color.BLACK, 0.38f))
+    val cardBg = Color(opaqueIsland)
+    val surfaceVariantBg = Color(opaquePill)
 
     val scheme = darkColorScheme(
         primary = accent,
@@ -283,7 +329,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         accent = accent,
                         onAccent = onAccent,
                         cardBg = cardBg,
-                        onCheckClick = { triggerUpdateCheck() },
+                        onCheckClick = { triggerUpdateCheck(forceRefresh = true) },
                         onDownloadClick = { release -> openReleaseDownload(release) }
                     )
                 }
@@ -291,50 +337,35 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                 item {
                     PermissionsSection(
                         state = permissions,
+                        overlayHostActive = overlayHostActive,
                         accent = accent,
                         cardBg = cardBg,
                         onRequestNotification = {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            openSettingsWithFallback(
+                                context,
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            )
                         },
                         onRequestAccessibility = {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            openSettingsWithFallback(
+                                context,
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            )
                         },
                         onRequestOverlay = {
-                            val opened = runCatching {
-                                context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
+                            openSettingsWithFallback(
+                                context,
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
                                 )
-                            }.isSuccess
-                            if (!opened) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.parse("package:${context.packageName}")
-                                        )
-                                    )
-                                }
-                            }
+                            )
                         },
                         onRequestBattery = {
-                            val opened = runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                )
-                            }.isSuccess
-                            if (!opened) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.parse("package:${context.packageName}")
-                                        )
-                                    )
-                                }
-                            }
+                            openSettingsWithFallback(
+                                context,
+                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            )
                         }
                     )
                 }
@@ -381,15 +412,21 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                             OverlayPreviewBus.pulseGestureZone()
                         },
                         onScaleChange = { v ->
-                            prefs.update { it.copy(scaleFactor = v) }
-                            OverlayPreviewBus.pulseWindowSize()
+                            if (v != settings.scaleFactor) {
+                                prefs.update { it.copy(scaleFactor = v) }
+                                OverlayPreviewBus.pulseWindowSize()
+                            }
                         },
                         onVerticalPositionChange = { pct ->
-                            prefs.update { it.copy(playerVerticalPositionPct = pct) }
-                            OverlayPreviewBus.pulseWindowSize()
+                            if (pct != settings.playerVerticalPositionPct) {
+                                prefs.update { it.copy(playerVerticalPositionPct = pct) }
+                                OverlayPreviewBus.pulseWindowSize()
+                            }
                         },
                         onBlurRadiusChange = { dp ->
-                            prefs.update { it.copy(blurRadiusDp = dp) }
+                            if (dp != settings.blurRadiusDp) {
+                                prefs.update { it.copy(blurRadiusDp = dp) }
+                            }
                         },
                         onAutoHideChange = { sec ->
                             prefs.update { it.copy(autoHideSeconds = sec) }
@@ -411,16 +448,22 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                             prefs.update { it.copy(hideOnKeyboard = enabled) }
                         },
                         onTriggerWidthChange = { dp ->
-                            prefs.update { it.copy(triggerWidthDp = dp) }
-                            OverlayPreviewBus.pulseGestureZone()
+                            if (dp != settings.triggerWidthDp) {
+                                prefs.update { it.copy(triggerWidthDp = dp) }
+                                OverlayPreviewBus.pulseGestureZone()
+                            }
                         },
                         onTriggerHeightChange = { dp ->
-                            prefs.update { it.copy(triggerHeightDp = dp) }
-                            OverlayPreviewBus.pulseGestureZone()
+                            if (dp != settings.triggerHeightDp) {
+                                prefs.update { it.copy(triggerHeightDp = dp) }
+                                OverlayPreviewBus.pulseGestureZone()
+                            }
                         },
                         onTriggerOffsetChange = { dp ->
-                            prefs.update { it.copy(triggerBottomOffsetDp = dp) }
-                            OverlayPreviewBus.pulseGestureZone()
+                            if (dp != settings.triggerBottomOffsetDp) {
+                                prefs.update { it.copy(triggerBottomOffsetDp = dp) }
+                                OverlayPreviewBus.pulseGestureZone()
+                            }
                         },
                         onGestureZonePreviewToggle = { pinned ->
                             OverlayPreviewBus.setGestureZonePinned(pinned)
@@ -594,7 +637,17 @@ private fun LiveMediaPreviewCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = if (sessionCount > 1) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { MediaHubService.cycleSession() }
+                        .padding(vertical = 2.dp, horizontal = 4.dp)
+                } else {
+                    Modifier
+                }
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_md3_music_note),
                     contentDescription = null,
@@ -630,14 +683,14 @@ private fun LiveMediaPreviewCard(
             if (session != null) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalIconButton(onClick = { MediaHubService.skipPrevious() }) {
+                    FilledTonalIconButton(onClick = { MediaHubService.skipPrevious(session.packageName) }) {
                         Icon(
                             painter = painterResource(R.drawable.ic_md3_skip_previous),
                             contentDescription = stringResource(R.string.cd_previous)
                         )
                     }
                     FilledTonalIconButton(
-                        onClick = { MediaHubService.togglePlayPause() },
+                        onClick = { MediaHubService.togglePlayPause(session.packageName) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = accent,
                             contentColor = onAccent
@@ -650,7 +703,7 @@ private fun LiveMediaPreviewCard(
                             contentDescription = stringResource(R.string.cd_play_pause)
                         )
                     }
-                    FilledTonalIconButton(onClick = { MediaHubService.skipNext() }) {
+                    FilledTonalIconButton(onClick = { MediaHubService.skipNext(session.packageName) }) {
                         Icon(
                             painter = painterResource(R.drawable.ic_md3_skip_next),
                             contentDescription = stringResource(R.string.cd_next)
@@ -665,6 +718,7 @@ private fun LiveMediaPreviewCard(
 @Composable
 private fun PermissionsSection(
     state: PermissionState,
+    overlayHostActive: Boolean,
     accent: Color,
     cardBg: Color,
     onRequestNotification: () -> Unit,
@@ -694,13 +748,6 @@ private fun PermissionsSection(
                 onClick = onRequestNotification
             )
             PermissionRow(
-                title = stringResource(R.string.perm_a11y_title),
-                subtitle = stringResource(R.string.perm_a11y_sub),
-                granted = state.accessibilityGranted,
-                accent = accent,
-                onClick = onRequestAccessibility
-            )
-            PermissionRow(
                 title = stringResource(R.string.perm_overlay_title),
                 subtitle = stringResource(R.string.perm_overlay_sub),
                 granted = state.overlayAccessGranted,
@@ -714,6 +761,14 @@ private fun PermissionsSection(
                 accent = accent,
                 onClick = onRequestBattery
             )
+            PermissionRow(
+                title = stringResource(R.string.perm_a11y_title),
+                subtitle = stringResource(R.string.perm_a11y_sub),
+                granted = state.accessibilityGranted,
+                optional = overlayHostActive,
+                accent = accent,
+                onClick = onRequestAccessibility
+            )
         }
     }
 }
@@ -724,7 +779,8 @@ private fun PermissionRow(
     subtitle: String,
     granted: Boolean,
     accent: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    optional: Boolean = false
 ) {
     Row(
         modifier = Modifier
@@ -735,10 +791,20 @@ private fun PermissionRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val statusIcon = when {
+            granted -> Icons.Rounded.CheckCircle
+            optional -> Icons.Rounded.Info
+            else -> Icons.Rounded.Warning
+        }
+        val statusTint = when {
+            granted -> Color(0xFFB5F1CC)
+            optional -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> accent
+        }
         Icon(
-            imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+            imageVector = statusIcon,
             contentDescription = null,
-            tint = if (granted) Color(0xFFB5F1CC) else accent,
+            tint = statusTint,
             modifier = Modifier.size(22.dp)
         )
         Spacer(Modifier.width(12.dp))
@@ -853,7 +919,7 @@ private fun ColorSettingsCard(
                                 .background(Color(argb))
                                 .border(
                                     width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) accent else Color(0xFF4A4046),
+                                    color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                                     shape = CircleShape
                                 )
                                 .clickable { onPickCustomSurface(argb) }

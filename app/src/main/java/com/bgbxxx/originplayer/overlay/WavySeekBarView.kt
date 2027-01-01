@@ -11,16 +11,18 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import androidx.core.graphics.ColorUtils
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
  * Pure View MD3E Wavy SeekBar:
- * - Animated sine wave on played segment while playing
- * - Smoothly flattens to a clean line when paused
- * - Dragging requests parent disallow intercept so scrubbing never triggers swipe-dismiss
+ * - Animated sine wave on played segment while playing (continuous phase on resume)
+ * - Smoothly flattens to a clean line when paused & pauses animation when window is hidden
+ * - Dragging requests parent disallow intercept and emits live scrub preview fractions
  */
 class WavySeekBarView(
     context: Context,
+    private val onScrubPreview: ((fraction: Float?) -> Unit)? = null,
     private val onSeekCommitted: (fraction: Float) -> Unit
 ) : View(context) {
 
@@ -47,6 +49,7 @@ class WavySeekBarView(
     private var isPlaying: Boolean = false
     private var isDragging: Boolean = false
     private var seekEnabled: Boolean = true
+    private var windowVisible: Boolean = true
 
     private var phaseRad: Float = 0f
     private var ampFactor: Float = 0f
@@ -54,33 +57,57 @@ class WavySeekBarView(
     private var waveAnimator: ValueAnimator? = null
     private var ampAnimator: ValueAnimator? = null
 
+    private val padXPx = dp(4f)
+    private val gapPx = dp(6f)
+    private val waveStepPx = dp(3f).coerceAtLeast(2f)
+    private val taperLenPx = dp(10f)
     private val maxAmpPx = dp(2.8f)
     private val waveLengthPx = dp(22f)
+    private val twoPiOverLambda = (PI * 2.0 / waveLengthPx).toFloat()
     private val thumbWidthPx = dp(4f)
     private val thumbHeightPx = dp(14f)
 
     fun setColors(accentArgb: Int, trackArgb: Int) {
+        val nextInactive = ColorUtils.setAlphaComponent(trackArgb, 90)
+        if (activePaint.color == accentArgb && inactivePaint.color == nextInactive) return
         activePaint.color = accentArgb
         thumbPaint.color = accentArgb
-        inactivePaint.color = ColorUtils.setAlphaComponent(trackArgb, 90)
+        inactivePaint.color = nextInactive
         invalidate()
     }
 
     fun setPlaybackState(fraction: Float, playing: Boolean, canSeek: Boolean) {
         seekEnabled = canSeek
+        var dirty = false
         if (!isDragging) {
-            progressFraction = fraction.coerceIn(0f, 1f)
+            val clamped = fraction.coerceIn(0f, 1f)
+            if (abs(progressFraction - clamped) > 0.0005f) {
+                progressFraction = clamped
+                dirty = true
+            }
         }
         if (isPlaying != playing) {
             isPlaying = playing
             animateAmplitude(if (playing) 1f else 0f)
             updateWaveLoop()
+            dirty = true
         }
-        invalidate()
+        if (dirty) {
+            invalidate()
+        }
     }
 
     private fun animateAmplitude(target: Float) {
         ampAnimator?.cancel()
+        ampAnimator = null
+        if (!isAttachedToWindow || !windowVisible) {
+            ampFactor = target
+            return
+        }
+        if (abs(ampFactor - target) < 0.01f) {
+            ampFactor = target
+            return
+        }
         ampAnimator = ValueAnimator.ofFloat(ampFactor, target).apply {
             duration = 260L
             addUpdateListener {
@@ -92,14 +119,17 @@ class WavySeekBarView(
     }
 
     private fun updateWaveLoop() {
-        if (isPlaying && isAttachedToWindow) {
+        val shouldRun = isPlaying && isAttachedToWindow && windowVisible
+        if (shouldRun) {
             if (waveAnimator == null) {
-                waveAnimator = ValueAnimator.ofFloat(0f, (PI * 2.0).toFloat()).apply {
+                val twoPi = (PI * 2.0).toFloat()
+                val startPhase = phaseRad
+                waveAnimator = ValueAnimator.ofFloat(startPhase, startPhase + twoPi).apply {
                     duration = 1400L
                     repeatCount = ValueAnimator.INFINITE
                     interpolator = LinearInterpolator()
                     addUpdateListener {
-                        phaseRad = it.animatedValue as Float
+                        phaseRad = (it.animatedValue as Float) % twoPi
                         invalidate()
                     }
                     start()
@@ -113,6 +143,18 @@ class WavySeekBarView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        ampFactor = if (isPlaying) 1f else 0f
+        updateWaveLoop()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == View.VISIBLE)
+        if (!windowVisible) {
+            ampAnimator?.cancel()
+            ampAnimator = null
+            ampFactor = if (isPlaying) 1f else 0f
+        }
         updateWaveLoop()
     }
 
@@ -129,34 +171,30 @@ class WavySeekBarView(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val padX = dp(4f)
-        val startX = padX
-        val endX = (w - padX).coerceAtLeast(startX + 1f)
+        val startX = padXPx
+        val endX = (w - padXPx).coerceAtLeast(startX + 1f)
         val trackW = endX - startX
         val cy = h / 2f
         val thumbX = startX + trackW * progressFraction
-        val gap = dp(6f)
 
         // Inactive right track
-        val inactiveStart = (thumbX + gap).coerceAtMost(endX)
+        val inactiveStart = (thumbX + gapPx).coerceAtMost(endX)
         if (inactiveStart < endX) {
             canvas.drawLine(inactiveStart, cy, endX, cy, inactivePaint)
         }
 
         // Active left track (wavy when playing, flat when paused)
-        val activeEnd = (thumbX - gap).coerceAtLeast(startX)
+        val activeEnd = (thumbX - gapPx).coerceAtLeast(startX)
         if (activeEnd > startX + 1f) {
             val amp = maxAmpPx * ampFactor
             if (amp < 0.15f) {
                 canvas.drawLine(startX, cy, activeEnd, cy, activePaint)
             } else {
                 wavePath.reset()
-                val step = dp(3f).coerceAtLeast(2f)
-                val twoPiOverLambda = (PI * 2.0 / waveLengthPx).toFloat()
                 var x = startX
                 var first = true
                 while (x <= activeEnd) {
-                    val distFromEnd = (activeEnd - x).coerceAtMost(dp(10f)) / dp(10f)
+                    val distFromEnd = (activeEnd - x).coerceAtMost(taperLenPx) / taperLenPx
                     val y = cy + sin((x - startX) * twoPiOverLambda - phaseRad) * amp * distFromEnd
                     if (first) {
                         wavePath.moveTo(x, y)
@@ -164,7 +202,7 @@ class WavySeekBarView(
                     } else {
                         wavePath.lineTo(x, y)
                     }
-                    x += step
+                    x += waveStepPx
                 }
                 wavePath.lineTo(activeEnd, cy)
                 canvas.drawPath(wavePath, activePaint)
@@ -187,25 +225,27 @@ class WavySeekBarView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!seekEnabled || width <= 0) return false
-        val padX = dp(4f)
-        val trackW = (width - padX * 2f).coerceAtLeast(1f)
+        val trackW = (width - padXPx * 2f).coerceAtLeast(1f)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 isDragging = true
-                progressFraction = ((event.x - padX) / trackW).coerceIn(0f, 1f)
+                progressFraction = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
+                onScrubPreview?.invoke(progressFraction)
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                progressFraction = ((event.x - padX) / trackW).coerceIn(0f, 1f)
+                progressFraction = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
+                onScrubPreview?.invoke(progressFraction)
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                progressFraction = ((event.x - padX) / trackW).coerceIn(0f, 1f)
+                progressFraction = ((event.x - padXPx) / trackW).coerceIn(0f, 1f)
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
+                onScrubPreview?.invoke(null)
                 invalidate()
                 onSeekCommitted(progressFraction)
                 return true
@@ -213,6 +253,7 @@ class WavySeekBarView(
             MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
+                onScrubPreview?.invoke(null)
                 invalidate()
                 return true
             }
