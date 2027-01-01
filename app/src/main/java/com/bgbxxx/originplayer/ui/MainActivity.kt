@@ -500,9 +500,9 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                                 OverlayPreviewBus.pulseGestureZone()
                             }
                         },
-                        onTriggerOffsetChange = { dp ->
-                            if (dp != settings.triggerBottomOffsetDp) {
-                                prefs.update { it.copy(triggerBottomOffsetDp = dp) }
+                        onTriggerOffsetChange = { pct ->
+                            if (pct != settings.triggerVerticalPositionPct) {
+                                prefs.update { it.copy(triggerVerticalPositionPct = pct) }
                                 OverlayPreviewBus.pulseGestureZone()
                             }
                         },
@@ -1715,13 +1715,13 @@ private fun LayoutSettingsCard(
 
             Column {
                 Text(
-                    text = stringResource(R.string.slider_offset_fmt, settings.triggerBottomOffsetDp),
+                    text = stringResource(R.string.slider_trigger_pos_fmt, settings.triggerVerticalPositionPct),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
-                    value = settings.triggerBottomOffsetDp.toFloat(),
-                    onValueChange = { onTriggerOffsetChange(it.roundToInt()) },
-                    valueRange = 24f..320f,
+                    value = settings.triggerVerticalPositionPct.toFloat(),
+                    onValueChange = { onTriggerOffsetChange(it.roundToInt().coerceIn(0, 100)) },
+                    valueRange = 0f..100f,
                     colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
             }

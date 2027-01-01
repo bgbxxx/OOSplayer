@@ -130,6 +130,7 @@
     <string name="slider_blur_off">Сила живого размытия: выкл</string>
     <string name="slider_width_fmt">Ширина зоны свайпа: %1$d dp</string>
     <string name="slider_width_hint">Если проскакивает системный «Назад», увеличь ширину до 26–32 dp</string>
+    <string name="slider_trigger_pos_fmt">Высота зоны свайпа: %1$d%%</string>
     <string name="slider_height_fmt">Высота зоны свайпа: %1$d dp</string>
     <string name="slider_height_hint">Системный жест «Назад» блокируется по всей зоне (ограничено 196 dp под лимит Android 200 dp)</string>
     <string name="slider_offset_fmt">Отступ зоны снизу: %1$d dp</string>

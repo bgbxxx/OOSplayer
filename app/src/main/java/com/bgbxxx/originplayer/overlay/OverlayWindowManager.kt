@@ -548,12 +548,15 @@ class OverlayWindowManager(
         }
 
         val widthPx = dp(lastSettings.triggerWidthDp.coerceIn(12, 48).toFloat()).roundToInt()
+        val minBottomOffsetPx = metrics.bottomInset.coerceAtLeast(0)
+        val usableHeightPx = (metrics.height - metrics.topInset - minBottomOffsetPx).coerceAtLeast(1)
         val heightPx = dp(lastSettings.triggerHeightDp.coerceIn(72, 196).toFloat()).roundToInt()
-            .coerceAtMost((metrics.height - metrics.topInset).coerceAtLeast(1))
-        val rawBottomOffsetPx = dp(lastSettings.triggerBottomOffsetDp.toFloat()).roundToInt()
-        val maxBottomOffsetPx = (metrics.height - heightPx - metrics.topInset).coerceAtLeast(0)
-        // Clamp offset in landscape so the trigger strip never slides off the top edge of the screen
-        val bottomOffsetPx = rawBottomOffsetPx.coerceIn(0, maxBottomOffsetPx)
+            .coerceAtMost(usableHeightPx)
+        val maxBottomOffsetPx = (metrics.height - heightPx - metrics.topInset).coerceAtLeast(minBottomOffsetPx)
+        val triggerPosPct = lastSettings.triggerVerticalPositionPct.coerceIn(0, 100)
+        val bottomOffsetPx = (minBottomOffsetPx + (maxBottomOffsetPx - minBottomOffsetPx) * (triggerPosPct / 100f))
+            .roundToInt()
+            .coerceIn(minBottomOffsetPx, maxBottomOffsetPx)
         val edgeSide = lastSettings.edgeSide
 
         if (edgeTriggerView != null && lastTriggerWindowType != windowType) {

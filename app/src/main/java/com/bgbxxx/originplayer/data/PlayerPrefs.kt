@@ -57,6 +57,7 @@ data class PlayerSettings(
     val triggerWidthDp: Int = 26,
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
+    val triggerVerticalPositionPct: Int = 18,
     val triggerVisibility: EdgeTriggerVisibility = EdgeTriggerVisibility.ALWAYS,
     val showEdgeIndicator: Boolean = false,
     val edgeIndicatorAlpha: Float = 0.54f,
@@ -76,6 +77,7 @@ data class PlayerSettings(
         triggerWidthDp = triggerWidthDp.coerceIn(12, 48),
         triggerHeightDp = triggerHeightDp.coerceIn(72, 196),
         triggerBottomOffsetDp = triggerBottomOffsetDp.coerceIn(24, 320),
+        triggerVerticalPositionPct = triggerVerticalPositionPct.coerceIn(0, 100),
         edgeIndicatorAlpha = edgeIndicatorAlpha.coerceIn(0.15f, 1.0f),
         autoHideSeconds = autoHideSeconds.coerceIn(0, 30),
         filteredMediaPackages = filteredMediaPackages.filterTo(LinkedHashSet()) { it.isNotBlank() }
@@ -116,6 +118,7 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_TRIGGER_WIDTH, next.triggerWidthDp)
                 .putInt(KEY_TRIGGER_HEIGHT, next.triggerHeightDp)
                 .putInt(KEY_TRIGGER_OFFSET, next.triggerBottomOffsetDp)
+                .putInt(KEY_TRIGGER_VERTICAL_POS_PCT, next.triggerVerticalPositionPct)
                 .putString(KEY_TRIGGER_VISIBILITY, next.triggerVisibility.name)
                 .putBoolean(KEY_SHOW_EDGE_INDICATOR, next.showEdgeIndicator)
                 .putFloat(KEY_EDGE_INDICATOR_ALPHA, next.edgeIndicatorAlpha)
@@ -147,6 +150,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
+        private const val KEY_TRIGGER_VERTICAL_POS_PCT = "trigger_vertical_pos_pct"
         private const val KEY_TRIGGER_VISIBILITY = "trigger_visibility"
         private const val KEY_SHOW_EDGE_INDICATOR = "show_edge_indicator"
         private const val KEY_EDGE_INDICATOR_ALPHA = "edge_indicator_alpha"
@@ -208,6 +212,13 @@ class PlayerPrefs(context: Context) {
                 triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 26),
                 triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140),
                 triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96),
+                triggerVerticalPositionPct = if (prefs.contains(KEY_TRIGGER_VERTICAL_POS_PCT)) {
+                    prefs.getInt(KEY_TRIGGER_VERTICAL_POS_PCT, 18)
+                } else if (prefs.contains(KEY_TRIGGER_OFFSET)) {
+                    ((prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320) - 24) * 100 / 600).coerceIn(0, 100)
+                } else {
+                    18
+                },
                 triggerVisibility = triggerVisibility,
                 showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false),
                 edgeIndicatorAlpha = prefs.getFloat(KEY_EDGE_INDICATOR_ALPHA, 0.54f),

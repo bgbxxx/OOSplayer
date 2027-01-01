@@ -1140,8 +1140,12 @@ class PlayerOverlayView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        posTimeView.minLines = 1
         posTimeView.maxLines = 1
+        posTimeView.fontFeatureSettings = "tnum"
+        durTimeView.minLines = 1
         durTimeView.maxLines = 1
+        durTimeView.fontFeatureSettings = "tnum"
         durTimeView.gravity = Gravity.END
         timeRow.addView(posTimeView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         timeRow.addView(durTimeView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -2112,30 +2116,73 @@ class PlayerOverlayView(
         vinylDiscView?.setPlaying(isPlaying)
 
         if (session != null) {
-            sourcePill.text = if (sessionCount > 1) {
+            val nextSourceText = if (sessionCount > 1) {
                 "${session.appLabel} · $sessionIndex/$sessionCount"
             } else {
                 session.appLabel
             }
-            if (titleView.text != session.title) {
+            if (sourcePill.text?.toString() != nextSourceText) {
+                sourcePill.text = nextSourceText
+            }
+            if (titleView.text?.toString() != session.title) {
                 titleView.text = session.title
                 if (!slideHardwareLayerActive) titleView.isSelected = true
             }
-            if (artistView.text != session.artist) {
+            if (artistView.text?.toString() != session.artist) {
                 artistView.text = session.artist
                 if (!slideHardwareLayerActive) artistView.isSelected = true
             }
-            likeBtn?.visibility = if (session.hasLikeAction) View.VISIBLE else View.GONE
+            likeBtn?.let { btn ->
+                val nextVis = if (session.hasLikeAction) View.VISIBLE else View.GONE
+                if (btn.visibility != nextVis) btn.visibility = nextVis
+            }
             updateAlbumArt(session.albumArt)
 
             playerSwitchIcon?.let { iv ->
                 val appIcon = MediaHubService.getAppIcon(context, session.packageName)
-                if (appIcon != null) {
-                    iv.setPadding(0, 0, 0, 0)
-                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
-                    iv.imageTintList = null
-                    iv.setImageDrawable(appIcon)
+                val iconTag = if (appIcon != null) {
+                    "app|${session.packageName}"
                 } else {
+                    "fallback|${session.packageName}|$scale|${palette.accentArgb}"
+                }
+                if (iv.tag != iconTag) {
+                    iv.tag = iconTag
+                    if (appIcon != null) {
+                        iv.setPadding(0, 0, 0, 0)
+                        iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                        iv.imageTintList = null
+                        iv.setImageDrawable(appIcon)
+                    } else {
+                        val p = dp(10f * scale).roundToInt()
+                        iv.setPadding(p, p, p, p)
+                        iv.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        iv.setImageResource(R.drawable.ic_md3_music_note)
+                        iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
+                    }
+                }
+            }
+            playerSwitchBadge?.let { badge ->
+                if (sessionCount > 1) {
+                    val nextBadge = "$sessionIndex/$sessionCount"
+                    if (badge.text?.toString() != nextBadge) badge.text = nextBadge
+                    if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
+                } else if (badge.visibility != View.GONE) {
+                    badge.visibility = View.GONE
+                }
+            }
+        } else {
+            val appName = context.getString(R.string.app_name)
+            val emptyTitle = context.getString(R.string.overlay_no_player_title)
+            val emptyArtist = context.getString(R.string.overlay_no_player_artist)
+            if (sourcePill.text?.toString() != appName) sourcePill.text = appName
+            if (titleView.text?.toString() != emptyTitle) titleView.text = emptyTitle
+            if (artistView.text?.toString() != emptyArtist) artistView.text = emptyArtist
+            likeBtn?.let { btn -> if (btn.visibility != View.GONE) btn.visibility = View.GONE }
+            updateAlbumArt(null)
+            playerSwitchIcon?.let { iv ->
+                val emptyTag = "empty|$scale|${palette.accentArgb}"
+                if (iv.tag != emptyTag) {
+                    iv.tag = emptyTag
                     val p = dp(10f * scale).roundToInt()
                     iv.setPadding(p, p, p, p)
                     iv.scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -2143,30 +2190,7 @@ class PlayerOverlayView(
                     iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
                 }
             }
-            playerSwitchBadge?.let { badge ->
-                if (sessionCount > 1) {
-                    badge.text = "$sessionIndex/$sessionCount"
-                    badge.visibility = View.VISIBLE
-                } else {
-                    badge.visibility = View.GONE
-                }
-            }
-        } else {
-            sourcePill.text = context.getString(R.string.app_name)
-            val emptyTitle = context.getString(R.string.overlay_no_player_title)
-            val emptyArtist = context.getString(R.string.overlay_no_player_artist)
-            if (titleView.text != emptyTitle) titleView.text = emptyTitle
-            if (artistView.text != emptyArtist) artistView.text = emptyArtist
-            likeBtn?.visibility = View.GONE
-            updateAlbumArt(null)
-            playerSwitchIcon?.let { iv ->
-                val p = dp(10f * scale).roundToInt()
-                iv.setPadding(p, p, p, p)
-                iv.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                iv.setImageResource(R.drawable.ic_md3_music_note)
-                iv.imageTintList = ColorStateList.valueOf(palette.accentArgb)
-            }
-            playerSwitchBadge?.visibility = View.GONE
+            playerSwitchBadge?.let { badge -> if (badge.visibility != View.GONE) badge.visibility = View.GONE }
         }
 
         refreshPlaybackProgress()
@@ -2241,8 +2265,8 @@ class PlayerOverlayView(
         if (holdSeekActive) return
         val session = currentSession
         if (session == null) {
-            posTimeView.text = "0:00"
-            durTimeView.text = "0:00"
+            if (posTimeView.text?.toString() != "0:00") posTimeView.text = "0:00"
+            if (durTimeView.text?.toString() != "0:00") durTimeView.text = "0:00"
             seekBar.setPlaybackState(0f, playing = false, canSeek = false)
             updateMiniProgress(0f)
             return
@@ -2268,8 +2292,10 @@ class PlayerOverlayView(
         } else {
             effectivePos
         }
-        posTimeView.text = if (displayedPos >= 0L) formatDuration(displayedPos) else "--:--"
-        durTimeView.text = if (dur > 0L) formatDuration(dur) else "--:--"
+        val nextPosText = if (displayedPos >= 0L) formatDuration(displayedPos) else "--:--"
+        val nextDurText = if (dur > 0L) formatDuration(dur) else "--:--"
+        if (posTimeView.text?.toString() != nextPosText) posTimeView.text = nextPosText
+        if (durTimeView.text?.toString() != nextDurText) durTimeView.text = nextDurText
         val frac = if (dur > 0L && effectivePos >= 0L) (effectivePos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
         val effectivePlaying = if (pendingTarget != null) (pendingSeekWasPlaying || session.isPlaying) else session.isPlaying
         seekBar.setPlaybackState(frac, playing = effectivePlaying, canSeek = dur > 0L)

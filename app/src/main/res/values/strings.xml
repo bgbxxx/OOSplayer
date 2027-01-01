@@ -130,6 +130,7 @@
     <string name="slider_blur_off">Live blur strength: off</string>
     <string name="slider_width_fmt">Swipe zone width: %1$d dp</string>
     <string name="slider_width_hint">If system Back triggers instead, increase width to 26–32 dp</string>
+    <string name="slider_trigger_pos_fmt">Swipe zone vertical position: %1$d%%</string>
     <string name="slider_height_fmt">Swipe zone height: %1$d dp</string>
     <string name="slider_height_hint">System Back gesture is blocked across the full zone (capped at 196 dp for Android\'s 200 dp limit)</string>
     <string name="slider_offset_fmt">Bottom offset: %1$d dp</string>

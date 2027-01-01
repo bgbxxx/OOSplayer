@@ -31,10 +31,10 @@ android {
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("RELEASE_KEYSTORE_PATH")?.trim()
-            val ksPass = System.getenv("RELEASE_STORE_PASSWORD")
-            val ksAlias = System.getenv("RELEASE_KEY_ALIAS")
-            val ksKeyPass = System.getenv("RELEASE_KEY_PASSWORD")
+            val ksPath = providers.environmentVariable("RELEASE_KEYSTORE_PATH").orNull?.trim()
+            val ksPass = providers.environmentVariable("RELEASE_STORE_PASSWORD").orNull
+            val ksAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orNull
+            val ksKeyPass = providers.environmentVariable("RELEASE_KEY_PASSWORD").orNull
             if (!ksPath.isNullOrEmpty() && file(ksPath).exists()) {
                 storeFile = file(ksPath)
                 storePassword = ksPass
