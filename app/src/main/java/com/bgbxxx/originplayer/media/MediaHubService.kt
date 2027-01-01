@@ -25,6 +25,9 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.bgbxxx.originplayer.R
+import com.bgbxxx.originplayer.data.MediaAppFilterMode
+import com.bgbxxx.originplayer.data.PlayerPrefs
+import com.bgbxxx.originplayer.data.PlayerSettings
 import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,7 +50,14 @@ data class MediaSessionSnapshot(
     val isLiked: Boolean
 ) {
     fun currentEstimatedPositionMs(): Long {
+        // Guard against PLAYBACK_POSITION_UNKNOWN (-1) and uninitialized lastPositionUpdateTime (0L),
+        // which otherwise extrapolates SystemClock.elapsedRealtime() (device uptime) as track time.
+        if (positionMs < 0L) return -1L
         if (!isPlaying) {
+            return if (durationMs > 0L) positionMs.coerceIn(0L, durationMs) else positionMs.coerceAtLeast(0L)
+        }
+        if (lastPositionUpdateMs <= 0L) {
+            if (positionMs == 0L && durationMs <= 0L) return -1L
             return if (durationMs > 0L) positionMs.coerceIn(0L, durationMs) else positionMs.coerceAtLeast(0L)
         }
         val elapsed = (SystemClock.elapsedRealtime() - lastPositionUpdateMs).coerceAtLeast(0L)
@@ -69,6 +79,7 @@ class MediaHubService : NotificationListenerService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var playerPrefs: PlayerPrefs? = null
     private var mediaSessionManager: MediaSessionManager? = null
     private val trackedControllers = LinkedHashMap<String, MediaController>()
     private val controllerCallbacks = LinkedHashMap<String, MediaController.Callback>()
@@ -83,6 +94,7 @@ class MediaHubService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instanceRef = WeakReference(this)
+        playerPrefs = PlayerPrefs(applicationContext)
         _isConnected.value = true
 
         val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
@@ -112,16 +124,26 @@ class MediaHubService : NotificationListenerService() {
         mainHandler.postDelayed(debouncedPublishRunnable, NOTIF_PUBLISH_DEBOUNCE_MS)
     }
 
+    private fun isPackageAllowed(packageName: String, settings: PlayerSettings): Boolean {
+        return when (settings.mediaAppFilterMode) {
+            MediaAppFilterMode.ALL -> true
+            MediaAppFilterMode.ALLOWLIST -> packageName in settings.filteredMediaPackages
+            MediaAppFilterMode.BLOCKLIST -> packageName !in settings.filteredMediaPackages
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
-        if (pkg in trackedControllers && isRelevantMediaNotification(sbn)) {
+        val settings = playerPrefs?.read() ?: return
+        if (pkg in trackedControllers && isPackageAllowed(pkg, settings) && isRelevantMediaNotification(sbn)) {
             scheduleDebouncedPublish()
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
-        if (pkg in trackedControllers && isRelevantMediaNotification(sbn)) {
+        val settings = playerPrefs?.read() ?: return
+        if (pkg in trackedControllers && isPackageAllowed(pkg, settings) && isRelevantMediaNotification(sbn)) {
             scheduleDebouncedPublish()
         }
     }
@@ -165,6 +187,13 @@ class MediaHubService : NotificationListenerService() {
         for (c in controllers) {
             incomingByPkg.putIfAbsent(c.packageName, c)
         }
+        if (incomingByPkg.isNotEmpty()) {
+            val prevSeen = _seenPackages.value
+            val merged = prevSeen + incomingByPkg.keys
+            if (merged.size != prevSeen.size) {
+                _seenPackages.value = merged
+            }
+        }
 
         val toRemove = trackedControllers.keys - incomingByPkg.keys
         for (pkg in toRemove) {
@@ -201,39 +230,48 @@ class MediaHubService : NotificationListenerService() {
 
     private fun publishSnapshots() {
         val untitled = getString(R.string.media_untitled)
-        val snapshots = trackedControllers.values.map { controller ->
-            val meta = controller.metadata
-            val state = controller.playbackState
-            val pkg = controller.packageName
-            val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        val filterSettings = playerPrefs?.read() ?: PlayerPrefs(applicationContext).read()
+        val snapshots = trackedControllers.values
+            .filter { isPackageAllowed(it.packageName, filterSettings) }
+            .map { controller ->
+                val meta = controller.metadata
+                val state = controller.playbackState
+                val pkg = controller.packageName
+                val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                    ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                    ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
 
-            val label = resolveAppLabel(pkg)
-            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                ?.takeIf { it.isNotBlank() }
-                ?: untitled
-            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                ?: label
+                val label = resolveAppLabel(pkg)
+                val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: untitled
+                val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                    ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                    ?: label
 
-            val likeCandidates = resolveLikeCandidates(controller)
+                val likeCandidates = resolveLikeCandidates(controller)
+                val rawPosition = state?.position ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN
+                val safePosition = if (rawPosition >= 0L) rawPosition else PlaybackState.PLAYBACK_POSITION_UNKNOWN
+                val rawDuration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                val safeDuration = if (rawDuration > 0L) rawDuration else 0L
+                val rawUpdateTime = state?.lastPositionUpdateTime ?: 0L
+                val safeUpdateTime = if (rawUpdateTime > 0L) rawUpdateTime else 0L
 
-            MediaSessionSnapshot(
-                packageName = pkg,
-                appLabel = label,
-                title = title,
-                artist = artist,
-                albumArt = art,
-                isPlaying = state?.state == PlaybackState.STATE_PLAYING,
-                positionMs = state?.position ?: 0L,
-                durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
-                lastPositionUpdateMs = state?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime(),
-                playbackSpeed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
-                hasLikeAction = likeCandidates.available,
-                isLiked = likeCandidates.isLiked
-            )
-        }
+                MediaSessionSnapshot(
+                    packageName = pkg,
+                    appLabel = label,
+                    title = title,
+                    artist = artist,
+                    albumArt = art,
+                    isPlaying = state?.state == PlaybackState.STATE_PLAYING,
+                    positionMs = safePosition,
+                    durationMs = safeDuration,
+                    lastPositionUpdateMs = safeUpdateTime,
+                    playbackSpeed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
+                    hasLikeAction = likeCandidates.available,
+                    isLiked = likeCandidates.isLiked
+                )
+            }
 
         _sessions.value = snapshots
         val currentSelected = _selectedPackage.value
@@ -414,8 +452,10 @@ class MediaHubService : NotificationListenerService() {
     }
 
     private fun activeController(packageName: String? = null): MediaController? {
-        val pkg = packageName ?: _selectedPackage.value ?: return trackedControllers.values.firstOrNull()
-        return trackedControllers[pkg] ?: trackedControllers.values.firstOrNull()
+        val settings = playerPrefs?.read() ?: PlayerPrefs(applicationContext).read()
+        val allowed = trackedControllers.values.filter { isPackageAllowed(it.packageName, settings) }
+        val pkg = packageName ?: _selectedPackage.value ?: return allowed.firstOrNull()
+        return allowed.firstOrNull { it.packageName == pkg } ?: allowed.firstOrNull()
     }
 
     companion object {
@@ -496,6 +536,14 @@ class MediaHubService : NotificationListenerService() {
 
         private val _selectedPackage = MutableStateFlow<String?>(null)
         val selectedPackage: StateFlow<String?> = _selectedPackage.asStateFlow()
+
+        private val _seenPackages = MutableStateFlow<Set<String>>(emptySet())
+        val seenPackages: StateFlow<Set<String>> = _seenPackages.asStateFlow()
+
+        fun refreshFilter() {
+            val svc = instanceRef?.get() ?: return
+            svc.mainHandler.post { svc.publishSnapshots() }
+        }
 
         fun cycleSession() {
             val list = _sessions.value

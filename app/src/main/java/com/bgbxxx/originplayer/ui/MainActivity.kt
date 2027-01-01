@@ -30,15 +30,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -48,12 +54,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -84,6 +92,7 @@ import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.BlurFallbackMode
 import com.bgbxxx.originplayer.data.EdgeSide
 import com.bgbxxx.originplayer.data.EdgeTriggerVisibility
+import com.bgbxxx.originplayer.data.MediaAppFilterMode
 import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
@@ -99,7 +108,9 @@ import com.bgbxxx.originplayer.theme.CustomColorConfig
 import com.bgbxxx.originplayer.theme.PlayerThemeResolver
 import com.bgbxxx.originplayer.updater.AppUpdater
 import com.bgbxxx.originplayer.updater.ReleaseInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -184,6 +195,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     val settings by prefs.settings.collectAsStateWithLifecycle()
     val sessions by MediaHubService.sessions.collectAsStateWithLifecycle()
     val selectedPkg by MediaHubService.selectedPackage.collectAsStateWithLifecycle()
+    val seenMediaPackages by MediaHubService.seenPackages.collectAsStateWithLifecycle()
     val mediaConnected by MediaHubService.isConnected.collectAsStateWithLifecycle()
     val a11yRunning by EdgeAccessibilityService.isRunning.collectAsStateWithLifecycle()
     val overlayHostActive by OverlayHostCoordinator.isHostActive.collectAsStateWithLifecycle()
@@ -197,6 +209,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
     var permissions by remember { mutableStateOf(readPermissionState(context)) }
     var themeRefreshTick by remember { mutableIntStateOf(0) }
     var updateUiState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var showAppPickerDialog by remember { mutableStateOf(false) }
 
     fun triggerUpdateCheck(forceRefresh: Boolean) {
         if (updateUiState is UpdateUiState.Checking) return
@@ -384,6 +397,25 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                 }
 
                 item {
+                    MediaAppFilterCard(
+                        mode = settings.mediaAppFilterMode,
+                        selectedPackages = settings.filteredMediaPackages,
+                        accent = accent,
+                        onAccent = onAccent,
+                        cardBg = cardBg,
+                        onModeChange = { nextMode ->
+                            prefs.update { it.copy(mediaAppFilterMode = nextMode) }
+                            MediaHubService.refreshFilter()
+                        },
+                        onOpenPicker = { showAppPickerDialog = true },
+                        onClearSelection = {
+                            prefs.update { it.copy(filteredMediaPackages = emptySet()) }
+                            MediaHubService.refreshFilter()
+                        }
+                    )
+                }
+
+                item {
                     LayoutSettingsCard(
                         settings = settings,
                         accent = accent,
@@ -483,8 +515,351 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
 
                 item { Spacer(Modifier.height(28.dp)) }
             }
+
+            if (showAppPickerDialog) {
+                MediaAppPickerDialog(
+                    mode = settings.mediaAppFilterMode,
+                    selectedPackages = settings.filteredMediaPackages,
+                    seenPackages = seenMediaPackages,
+                    accent = accent,
+                    onAccent = onAccent,
+                    cardBg = cardBg,
+                    onTogglePackage = { pkg ->
+                        prefs.update { cur ->
+                            val nextSet = if (pkg in cur.filteredMediaPackages) {
+                                cur.filteredMediaPackages - pkg
+                            } else {
+                                cur.filteredMediaPackages + pkg
+                            }
+                            cur.copy(filteredMediaPackages = nextSet)
+                        }
+                        MediaHubService.refreshFilter()
+                    },
+                    onDismiss = { showAppPickerDialog = false }
+                )
+            }
         }
     }
+}
+
+private data class AppFilterEntry(
+    val packageName: String,
+    val label: String,
+    val isDetectedMedia: Boolean
+)
+
+private fun loadFilterableApps(
+    context: Context,
+    selectedPackages: Set<String>,
+    seenPackages: Set<String>
+): List<AppFilterEntry> {
+    val pm = context.packageManager
+    val selfPkg = context.packageName
+    val mediaBrowserPkgs = runCatching {
+        pm.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)
+            .mapNotNull { it.serviceInfo?.packageName }
+            .toSet()
+    }.getOrDefault(emptySet())
+
+    val detectedMedia = (seenPackages + mediaBrowserPkgs) - selfPkg
+    val allPackages = LinkedHashSet<String>()
+    allPackages.addAll(selectedPackages)
+    allPackages.addAll(detectedMedia)
+
+    runCatching {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        pm.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { it.activityInfo?.packageName }
+            .forEach { allPackages.add(it) }
+    }
+    allPackages.remove(selfPkg)
+
+    return allPackages
+        .map { pkg ->
+            val label = runCatching {
+                val info = pm.getApplicationInfo(pkg, 0)
+                pm.getApplicationLabel(info).toString().ifBlank { pkg }
+            }.getOrDefault(pkg)
+            AppFilterEntry(
+                packageName = pkg,
+                label = label,
+                isDetectedMedia = pkg in detectedMedia
+            )
+        }
+        .sortedWith(
+            compareByDescending<AppFilterEntry> { it.packageName in selectedPackages }
+                .thenByDescending { it.isDetectedMedia }
+                .thenBy { it.label.lowercase() }
+        )
+}
+
+@Composable
+private fun MediaAppFilterCard(
+    mode: MediaAppFilterMode,
+    selectedPackages: Set<String>,
+    accent: Color,
+    onAccent: Color,
+    cardBg: Color,
+    onModeChange: (MediaAppFilterMode) -> Unit,
+    onOpenPicker: () -> Unit,
+    onClearSelection: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = cardBg,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.app_filter_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = stringResource(R.string.app_filter_sub),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val modes = listOf(
+                    MediaAppFilterMode.ALL to stringResource(R.string.app_filter_mode_all),
+                    MediaAppFilterMode.ALLOWLIST to stringResource(R.string.app_filter_mode_allow),
+                    MediaAppFilterMode.BLOCKLIST to stringResource(R.string.app_filter_mode_block)
+                )
+                modes.forEach { (itemMode, label) ->
+                    FilterChip(
+                        selected = mode == itemMode,
+                        onClick = { onModeChange(itemMode) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent,
+                            selectedLabelColor = onAccent
+                        )
+                    )
+                }
+            }
+
+            if (mode != MediaAppFilterMode.ALL) {
+                if (mode == MediaAppFilterMode.ALLOWLIST && selectedPackages.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.app_filter_empty_allow_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenPicker,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = accent,
+                            contentColor = onAccent
+                        )
+                    ) {
+                        val btnText = if (selectedPackages.isEmpty()) {
+                            stringResource(R.string.app_filter_pick_btn)
+                        } else {
+                            stringResource(R.string.app_filter_pick_btn_count, selectedPackages.size)
+                        }
+                        Text(text = btnText, fontWeight = FontWeight.Bold)
+                    }
+                    if (selectedPackages.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onClearSelection,
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(text = stringResource(R.string.app_filter_clear_btn))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaAppPickerDialog(
+    mode: MediaAppFilterMode,
+    selectedPackages: Set<String>,
+    seenPackages: Set<String>,
+    accent: Color,
+    onAccent: Color,
+    cardBg: Color,
+    onTogglePackage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<AppFilterEntry>?>(null) }
+
+    LaunchedEffect(seenPackages) {
+        apps = withContext(Dispatchers.IO) {
+            loadFilterableApps(context, selectedPackages, seenPackages)
+        }
+    }
+
+    val filtered = remember(apps, query) {
+        val list = apps ?: return@remember emptyList()
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) list
+        else list.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
+
+    val dialogTitle = if (mode == MediaAppFilterMode.ALLOWLIST) {
+        stringResource(R.string.app_filter_dialog_allow_title)
+    } else {
+        stringResource(R.string.app_filter_dialog_block_title)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = cardBg,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                text = dialogTitle,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    placeholder = { Text(stringResource(R.string.app_filter_search_hint)) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                    },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { query = "" }
+                            )
+                        }
+                    } else null
+                )
+
+                val loadedApps = apps
+                if (loadedApps == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = accent, strokeWidth = 2.4.dp)
+                    }
+                } else if (filtered.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_filter_no_matches),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered, key = { it.packageName }) { entry ->
+                            val checked = entry.packageName in selectedPackages
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { onTogglePackage(entry.packageName) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { onTogglePackage(entry.packageName) },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = accent,
+                                        checkmarkColor = onAccent
+                                    )
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = entry.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (entry.isDetectedMedia) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(R.string.app_filter_media_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = onAccent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(accent)
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = entry.packageName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.app_filter_done_btn),
+                    color = accent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    )
 }
 
 private sealed interface UpdateUiState {

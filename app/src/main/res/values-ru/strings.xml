@@ -78,6 +78,23 @@
     <string name="fallback_album">Блюр обложки</string>
     <string name="fallback_screenshot">Снимок экрана</string>
 
+    <!-- Media app filter -->
+    <string name="app_filter_title">Фильтр приложений</string>
+    <string name="app_filter_sub">Выбери, на какие приложения реагировать (можно скрыть галерею, браузер и т.д.)</string>
+    <string name="app_filter_mode_all">Все</string>
+    <string name="app_filter_mode_allow">Только выбранные</string>
+    <string name="app_filter_mode_block">Кроме выбранных</string>
+    <string name="app_filter_empty_allow_hint">Выбери хотя бы один плеер ниже, иначе медиа-сессии не появятся</string>
+    <string name="app_filter_pick_btn">Выбрать приложения</string>
+    <string name="app_filter_pick_btn_count">Выбрать приложения (%1$d)</string>
+    <string name="app_filter_clear_btn">Сброс</string>
+    <string name="app_filter_dialog_allow_title">Только выбранные приложения</string>
+    <string name="app_filter_dialog_block_title">Игнорировать приложения</string>
+    <string name="app_filter_search_hint">Поиск приложений…</string>
+    <string name="app_filter_no_matches">Ничего не найдено</string>
+    <string name="app_filter_media_badge">Медиа</string>
+    <string name="app_filter_done_btn">Готово</string>
+
     <!-- Layout & gesture settings -->
     <string name="layout_title">Размер окна и зона жеста</string>
     <string name="a11y_rebind_hint">Спец. возможности отключились системой — выдай «Доступ к уведомлениям» и «Поверх других приложений» выше (тогда спец. возможности вообще не нужны), либо перевключи их.</string>

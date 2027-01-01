@@ -33,6 +33,12 @@ enum class EdgeTriggerVisibility {
     PLAYING_ONLY
 }
 
+enum class MediaAppFilterMode {
+    ALL,
+    ALLOWLIST,
+    BLOCKLIST
+}
+
 data class PlayerSettings(
     val colorSourceMode: ColorSourceMode = ColorSourceMode.ALBUM_ART,
     val customAccentArgb: Int = 0xFFF9B4C7.toInt(),
@@ -54,7 +60,9 @@ data class PlayerSettings(
     val autoHideSeconds: Int = 0,
     val hideOnKeyboard: Boolean = true,
     val blockOnLockscreen: Boolean = false,
-    val overlayPaused: Boolean = false
+    val overlayPaused: Boolean = false,
+    val mediaAppFilterMode: MediaAppFilterMode = MediaAppFilterMode.ALL,
+    val filteredMediaPackages: Set<String> = emptySet()
 ) {
     fun sanitized(): PlayerSettings = copy(
         blurRadiusDp = blurRadiusDp.coerceIn(0, 40),
@@ -64,7 +72,8 @@ data class PlayerSettings(
         triggerHeightDp = triggerHeightDp.coerceIn(72, 196),
         triggerBottomOffsetDp = triggerBottomOffsetDp.coerceIn(24, 320),
         edgeIndicatorAlpha = edgeIndicatorAlpha.coerceIn(0.15f, 1.0f),
-        autoHideSeconds = autoHideSeconds.coerceIn(0, 30)
+        autoHideSeconds = autoHideSeconds.coerceIn(0, 30),
+        filteredMediaPackages = filteredMediaPackages.filterTo(LinkedHashSet()) { it.isNotBlank() }
     )
 
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
@@ -110,6 +119,8 @@ class PlayerPrefs(context: Context) {
                 .putBoolean(KEY_HIDE_ON_KEYBOARD, next.hideOnKeyboard)
                 .putBoolean(KEY_BLOCK_ON_LOCKSCREEN, next.blockOnLockscreen)
                 .putBoolean(KEY_OVERLAY_PAUSED, next.overlayPaused)
+                .putString(KEY_MEDIA_APP_FILTER_MODE, next.mediaAppFilterMode.name)
+                .putStringSet(KEY_FILTERED_MEDIA_PACKAGES, HashSet(next.filteredMediaPackages))
                 .apply()
             stateFlow.value = next
         }
@@ -138,6 +149,8 @@ class PlayerPrefs(context: Context) {
         private const val KEY_HIDE_ON_KEYBOARD = "hide_on_keyboard"
         private const val KEY_BLOCK_ON_LOCKSCREEN = "block_on_lockscreen"
         private const val KEY_OVERLAY_PAUSED = "overlay_paused"
+        private const val KEY_MEDIA_APP_FILTER_MODE = "media_app_filter_mode"
+        private const val KEY_FILTERED_MEDIA_PACKAGES = "filtered_media_packages"
 
         private val LOCK = Any()
 
@@ -168,6 +181,12 @@ class PlayerPrefs(context: Context) {
             val visName = prefs.getString(KEY_TRIGGER_VISIBILITY, EdgeTriggerVisibility.ALWAYS.name)
             val triggerVisibility = runCatching { EdgeTriggerVisibility.valueOf(visName ?: "") }
                 .getOrDefault(EdgeTriggerVisibility.ALWAYS)
+            val filterModeName = prefs.getString(KEY_MEDIA_APP_FILTER_MODE, MediaAppFilterMode.ALL.name)
+            val filterMode = runCatching { MediaAppFilterMode.valueOf(filterModeName ?: "") }
+                .getOrDefault(MediaAppFilterMode.ALL)
+            val filteredPkgs = prefs.getStringSet(KEY_FILTERED_MEDIA_PACKAGES, emptySet())
+                ?.toSet()
+                .orEmpty()
             return PlayerSettings(
                 colorSourceMode = mode,
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
@@ -189,7 +208,9 @@ class PlayerPrefs(context: Context) {
                 autoHideSeconds = prefs.getInt(KEY_AUTO_HIDE_SECONDS, 0),
                 hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true),
                 blockOnLockscreen = prefs.getBoolean(KEY_BLOCK_ON_LOCKSCREEN, false),
-                overlayPaused = prefs.getBoolean(KEY_OVERLAY_PAUSED, false)
+                overlayPaused = prefs.getBoolean(KEY_OVERLAY_PAUSED, false),
+                mediaAppFilterMode = filterMode,
+                filteredMediaPackages = filteredPkgs
             ).sanitized()
         }
     }

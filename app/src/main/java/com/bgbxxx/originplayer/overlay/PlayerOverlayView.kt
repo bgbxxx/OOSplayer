@@ -1880,9 +1880,9 @@ class PlayerOverlayView(
         } else {
             effectivePos
         }
-        posTimeView.text = formatDuration(displayedPos)
+        posTimeView.text = if (displayedPos >= 0L) formatDuration(displayedPos) else "--:--"
         durTimeView.text = if (dur > 0L) formatDuration(dur) else "--:--"
-        val frac = if (dur > 0L) (effectivePos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        val frac = if (dur > 0L && effectivePos >= 0L) (effectivePos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
         val effectivePlaying = if (pendingTarget != null) (pendingSeekWasPlaying || session.isPlaying) else session.isPlaying
         seekBar.setPlaybackState(frac, playing = effectivePlaying, canSeek = dur > 0L)
         updateMiniProgress(frac)
@@ -2130,8 +2130,12 @@ class PlayerOverlayView(
 
     private fun formatDuration(ms: Long): String {
         val totalSec = (ms / 1000L).coerceAtLeast(0L)
-        val min = totalSec / 60L
+        val hours = totalSec / 3600L
+        val min = (totalSec % 3600L) / 60L
         val sec = totalSec % 60L
+        if (hours > 0L) {
+            return String.format(Locale.US, "%d:%02d:%02d", hours, min, sec)
+        }
         val fmt = if (cardStyle == PlayerCardStyle.ORIGIN_CARD) "%02d:%02d" else "%d:%02d"
         return String.format(Locale.US, fmt, min, sec)
     }

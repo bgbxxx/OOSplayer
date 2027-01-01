@@ -78,6 +78,23 @@
     <string name="fallback_album">Album blur</string>
     <string name="fallback_screenshot">Screen blur</string>
 
+    <!-- Media app filter -->
+    <string name="app_filter_title">Media app filter</string>
+    <string name="app_filter_sub">Choose which apps can trigger the player (ignore gallery, browsers, etc.)</string>
+    <string name="app_filter_mode_all">All apps</string>
+    <string name="app_filter_mode_allow">Only selected</string>
+    <string name="app_filter_mode_block">Except selected</string>
+    <string name="app_filter_empty_allow_hint">Select at least one player below, otherwise no sessions will appear</string>
+    <string name="app_filter_pick_btn">Choose apps</string>
+    <string name="app_filter_pick_btn_count">Choose apps (%1$d)</string>
+    <string name="app_filter_clear_btn">Clear</string>
+    <string name="app_filter_dialog_allow_title">Allow only selected apps</string>
+    <string name="app_filter_dialog_block_title">Ignore selected apps</string>
+    <string name="app_filter_search_hint">Search apps…</string>
+    <string name="app_filter_no_matches">No matching apps</string>
+    <string name="app_filter_media_badge">Media</string>
+    <string name="app_filter_done_btn">Done</string>
+
     <!-- Layout & gesture settings -->
     <string name="layout_title">Window size &amp; gesture zone</string>
     <string name="a11y_rebind_hint">Accessibility is enabled in Settings, but the system hasn\'t started the service — grant \"Notification access\" + \"Display over other apps\" above (no Accessibility needed), or re-toggle Accessibility.</string>
