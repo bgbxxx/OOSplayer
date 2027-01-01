@@ -68,7 +68,11 @@ class WindowSizePreviewView(context: Context) : View(context) {
         val s = spec ?: return
         val scale = s.scaleFactor
 
-        val cardRadius = if (s.cardStyle == PlayerCardStyle.MINI_PILL) dp(24f * scale) else dp(28f * scale)
+        val cardRadius = when (s.cardStyle) {
+            PlayerCardStyle.MINI_PILL -> dp(24f * scale)
+            PlayerCardStyle.ORIGIN_CARD -> dp(34f * scale)
+            else -> dp(28f * scale)
+        }
         canvas.drawRoundRect(s.cardRect, cardRadius, cardRadius, cardFillPaint)
         canvas.drawRoundRect(s.cardRect, cardRadius, cardRadius, cardStrokePaint)
 
@@ -95,36 +99,32 @@ class WindowSizePreviewView(context: Context) : View(context) {
                 canvas.drawLine(innerLeft, lineY, innerLeft + innerW * 0.6f, lineY, wavePaint)
             }
             PlayerCardStyle.ORIGIN_CARD -> {
+                // Full-bleed OriginOS style preview
                 if (s.isLandscape) {
-                    val artSize = minOf(innerH, innerW * 0.42f)
-                    tmpRect.set(innerLeft, innerTop, innerLeft + artSize, innerTop + artSize)
-                    canvas.drawRoundRect(tmpRect, dp(20f * scale), dp(20f * scale), skeletonPaint)
-                    val rx = tmpRect.right + dp(12f * scale)
+                    val splitX = s.cardRect.left + s.cardRect.width() * 0.48f
+                    tmpRect.set(s.cardRect.left, s.cardRect.top, splitX, s.cardRect.bottom)
+                    canvas.drawRoundRect(tmpRect, cardRadius, cardRadius, skeletonPaint)
+
+                    val rx = splitX + dp(10f * scale)
                     val rw = (innerRight - rx).coerceAtLeast(1f)
-                    drawWave(canvas, rx, innerTop + artSize * 0.56f, rw, scale)
-                    val pillH = dp(38f * scale)
-                    tmpRect.set(rx + rw * 0.34f, innerBottom - pillH, rx + rw * 0.66f, innerBottom)
-                    canvas.drawRoundRect(tmpRect, dp(14f * scale), dp(14f * scale), accentFillPaint)
+                    val barY = innerBottom - dp(54f * scale)
+                    canvas.drawLine(rx, barY, rx + rw * 0.55f, barY, wavePaint)
+                    val dotR = dp(10f * scale)
+                    canvas.drawCircle(rx + rw * 0.5f, innerBottom - dp(18f * scale), dotR, accentFillPaint)
                 } else {
-                    val artSize = minOf(innerW, innerH * 0.52f)
-                    val artLeft = s.cardRect.centerX() - artSize / 2f
-                    val artTop = innerTop + dp(28f * scale)
-                    tmpRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
-                    canvas.drawRoundRect(tmpRect, dp(22f * scale), dp(22f * scale), skeletonPaint)
+                    val artBottom = s.cardRect.top + s.cardRect.height() * 0.58f
+                    tmpRect.set(s.cardRect.left, s.cardRect.top, s.cardRect.right, artBottom)
+                    canvas.drawRoundRect(tmpRect, cardRadius, cardRadius, skeletonPaint)
 
-                    val titleY = tmpRect.bottom + dp(14f * scale)
-                    tmpRect.set(innerLeft, titleY, innerLeft + innerW * 0.7f, titleY + dp(12f * scale))
-                    canvas.drawRoundRect(tmpRect, dp(6f * scale), dp(6f * scale), skeletonPaint)
+                    val titleY = artBottom + dp(12f * scale)
+                    tmpRect.set(innerLeft, titleY, innerLeft + innerW * 0.56f, titleY + dp(14f * scale))
+                    canvas.drawRoundRect(tmpRect, dp(7f * scale), dp(7f * scale), skeletonPaint)
 
-                    val waveY = tmpRect.bottom + dp(22f * scale)
-                    if (waveY < innerBottom - dp(48f * scale)) {
-                        drawWave(canvas, innerLeft, waveY, innerW, scale)
-                    }
+                    val lineY = innerBottom - dp(54f * scale)
+                    canvas.drawLine(innerLeft, lineY, innerLeft + innerW * 0.42f, lineY, wavePaint)
 
-                    val pillH = dp(42f * scale)
-                    val cx = s.cardRect.centerX()
-                    tmpRect.set(cx - dp(28f * scale), innerBottom - pillH, cx + dp(28f * scale), innerBottom)
-                    canvas.drawRoundRect(tmpRect, dp(16f * scale), dp(16f * scale), accentFillPaint)
+                    val dotR = dp(11f * scale)
+                    canvas.drawCircle(s.cardRect.centerX(), innerBottom - dp(18f * scale), dotR, accentFillPaint)
                 }
             }
             PlayerCardStyle.ARTWORK_GLASS -> {

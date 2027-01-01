@@ -890,9 +890,11 @@ class OverlayWindowManager(
             (m.width - baseX + dp(16f)).coerceAtLeast(cardW.toFloat())
         }
 
-        // For fullscreen ORIGIN_CARD when unlocked, launch translucent OriginCardActivity (Z-layer 2)
+        // For fullscreen ORIGIN_CARD inside apps, launch translucent OriginCardActivity (Z-layer 2)
         // so volume panel, Control Center, status bar & screenshot thumbnails stay crisp ABOVE the blur.
-        if (allowActivityHost && isFullscreen && !keyguardLocked) {
+        // On the Home Screen, stay in Dialog overlay so the launcher never plays its icon fly-back transition.
+        val onHomeScreen = EdgeAccessibilityService.isHomeScreenActiveNow()
+        if (allowActivityHost && isFullscreen && !keyguardLocked && !onHomeScreen) {
             if (launchOriginCardActivity(spec, edgeSide, effectiveLandscape, dismissTravelPx, screenshotBackdrop, systemBlurEnabled, liveBlurActive, targetBlurPx)) {
                 return
             }

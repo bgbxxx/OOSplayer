@@ -3,6 +3,8 @@ package com.bgbxxx.originplayer.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -17,6 +19,7 @@ import com.bgbxxx.originplayer.overlay.OverlayHostCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 
 // Optional Accessibility service: adds keyboard detection, tap pass-through, lockscreen overlay & AOSP screen blur
@@ -25,11 +28,16 @@ class EdgeAccessibilityService : AccessibilityService() {
     private val imeBoundsRect = Rect()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val delayedImeRefresh = Runnable { refreshKeyboardVisibility() }
+    private var launcherPackages: Set<String> = emptySet()
+    private var lastForegroundAppPackage: String? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instanceRef = WeakReference(this)
+        launcherPackages = resolveLauncherPackages()
         _isRunning.value = true
         refreshKeyboardVisibility()
+        refreshHomeForegroundState(null)
         OverlayHostCoordinator.onAccessibilityConnected(this)
     }
 
@@ -41,8 +49,12 @@ class EdgeAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         when (event?.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                refreshHomeForegroundState(event.packageName?.toString())
+                scheduleKeyboardRefresh()
+            }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                refreshHomeForegroundState(null)
                 scheduleKeyboardRefresh()
             }
         }
@@ -149,23 +161,92 @@ class EdgeAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun resolveLauncherPackages(): Set<String> {
+        val result = LinkedHashSet<String>()
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+                ?.takeIf { it.isNotBlank() && it != "android" }
+                ?.let { result.add(it) }
+            packageManager.queryIntentActivities(homeIntent, 0)
+                .mapNotNull { it.activityInfo?.packageName }
+                .filter { it.isNotBlank() && it != "android" }
+                .forEach { result.add(it) }
+        }
+        return result
+    }
+
+    private fun isLauncherPackage(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (launcherPackages.isEmpty()) {
+            launcherPackages = resolveLauncherPackages()
+        }
+        return pkg in launcherPackages
+    }
+
+    private fun resolveTopApplicationPackageFromWindows(): String? = runCatching {
+        val selfPkg = packageName
+        windows
+            .asSequence()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
+            .mapNotNull { win ->
+                val root = win.root
+                val pkg = root?.packageName?.toString()
+                pkg?.takeIf { it.isNotBlank() && it != selfPkg && it != "com.android.systemui" }
+            }
+            .firstOrNull()
+    }.getOrNull()
+
+    private fun refreshHomeForegroundState(eventPkg: String?) {
+        val selfPkg = packageName
+        if (!eventPkg.isNullOrBlank() && eventPkg != selfPkg && eventPkg != "com.android.systemui") {
+            lastForegroundAppPackage = eventPkg
+        }
+        val topPkg = resolveTopApplicationPackageFromWindows() ?: lastForegroundAppPackage
+        val onHome = isLauncherPackage(topPkg)
+        if (_isHomeScreenForeground.value != onHome) {
+            _isHomeScreenForeground.value = onHome
+        }
+    }
+
+    fun checkHomeScreenActiveNow(): Boolean {
+        val topPkg = resolveTopApplicationPackageFromWindows() ?: lastForegroundAppPackage
+        val onHome = isLauncherPackage(topPkg)
+        if (_isHomeScreenForeground.value != onHome) {
+            _isHomeScreenForeground.value = onHome
+        }
+        return onHome
+    }
+
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(delayedImeRefresh)
+        if (instanceRef?.get() === this) instanceRef = null
         _isRunning.value = false
         _isKeyboardVisible.value = false
+        _isHomeScreenForeground.value = false
         OverlayHostCoordinator.onAccessibilityDisconnected(this)
         super.onDestroy()
     }
 
     companion object {
         private const val IME_ANIMATION_RECHECK_MS = 160L
+        private var instanceRef: WeakReference<EdgeAccessibilityService>? = null
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         private val _isKeyboardVisible = MutableStateFlow(false)
         val isKeyboardVisible: StateFlow<Boolean> = _isKeyboardVisible.asStateFlow()
+
+        private val _isHomeScreenForeground = MutableStateFlow(false)
+        val isHomeScreenForeground: StateFlow<Boolean> = _isHomeScreenForeground.asStateFlow()
+
+        fun isHomeScreenActiveNow(): Boolean {
+            return instanceRef?.get()?.checkHomeScreenActiveNow() ?: _isHomeScreenForeground.value
+        }
     }
 }

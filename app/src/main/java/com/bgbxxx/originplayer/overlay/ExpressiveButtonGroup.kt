@@ -35,6 +35,7 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
         var restingCornerRadiusPx: Float = 0f
         var pressedCornerRadiusPx: Float = 0f
         var pressProgress: Float = 0f
+        var iconPaddingScale: Float = 1.0f
 
         init {
             scaleType = ScaleType.CENTER_INSIDE
@@ -68,6 +69,8 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
     private var buttonHeightPx: Int = dp(48f).roundToInt()
     private var iconPaddingPx: Int = dp(11f).roundToInt()
     private val touchHitSlopPx: Float = dp(8f)
+
+    var iconOnlyMode: Boolean = false
 
     private val weightSprings = ArrayList<SpringAnimation>()
     private val pressSprings = ArrayList<SpringAnimation>()
@@ -112,9 +115,17 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
             addUpdateListener { _, value, _ ->
                 val p = (value / SPRING_SCALE).coerceIn(0f, 1f)
                 btn.pressProgress = p
-                btn.applyCornerRadiusForProgress()
-                btn.scaleY = 1f + 0.045f * p
-                btn.scaleX = 1f
+                if (iconOnlyMode) {
+                    val s = 1f - 0.14f * p
+                    btn.scaleX = s
+                    btn.scaleY = s
+                    btn.alpha = 1f - 0.25f * p
+                } else {
+                    btn.applyCornerRadiusForProgress()
+                    btn.scaleY = 1f + 0.045f * p
+                    btn.scaleX = 1f
+                    btn.alpha = 1f
+                }
             }
         }
         pressSprings.add(pressSpring)
@@ -169,7 +180,8 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
         this.iconPaddingPx = iconPaddingPx
         for (i in 0 until buttons.size) {
             val btn = buttons[i]
-            btn.setPadding(iconPaddingPx, iconPaddingPx, iconPaddingPx, iconPaddingPx)
+            val p = (iconPaddingPx * btn.iconPaddingScale).roundToInt().coerceAtLeast(dp(4f).roundToInt())
+            btn.setPadding(p, p, p, p)
             btn.applyCornerRadiusForProgress()
         }
         requestLayout()
@@ -217,16 +229,20 @@ class ExpressiveButtonGroup(context: Context) : ViewGroup(context) {
                 targetW = btn.baseWeight
                 targetPress = 0f
             } else if (i == pressedIndex) {
-                val boost = if (visibleCount > 1) 0.42f else 0f
+                val boost = if (!iconOnlyMode && visibleCount > 1) 0.42f else 0f
                 targetW = btn.baseWeight + boost
                 targetPress = 1f
             } else {
                 val dist = abs(vPos - posInVisible)
-                val shrink = when {
-                    dist == 1 && hasLeftNeighbor && hasRightNeighbor -> 0.21f
-                    dist == 1 -> 0.30f
-                    visibleCount > 2 -> 0.12f / max(1, visibleCount - 2)
-                    else -> 0f
+                val shrink = if (iconOnlyMode) {
+                    0f
+                } else {
+                    when {
+                        dist == 1 && hasLeftNeighbor && hasRightNeighbor -> 0.21f
+                        dist == 1 -> 0.30f
+                        visibleCount > 2 -> 0.12f / max(1, visibleCount - 2)
+                        else -> 0f
+                    }
                 }
                 targetW = (btn.baseWeight - shrink).coerceAtLeast(0.58f)
                 targetPress = 0f

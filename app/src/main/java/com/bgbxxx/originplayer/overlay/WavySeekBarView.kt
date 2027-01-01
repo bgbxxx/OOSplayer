@@ -67,6 +67,26 @@ class WavySeekBarView(
     private val twoPiOverLambda = (PI * 2.0 / waveLengthPx).toFloat()
     private val thumbWidthPx = dp(4f)
     private val thumbHeightPx = dp(14f)
+    private val flatTrackHeightPx = dp(2.8f)
+    private val flatTrackDragHeightPx = dp(4.2f)
+    private val flatDragKnobRadiusPx = dp(4.8f)
+
+    var flatOriginStyle: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) {
+                waveAnimator?.cancel()
+                waveAnimator = null
+                ampAnimator?.cancel()
+                ampAnimator = null
+                ampFactor = 0f
+            } else {
+                ampFactor = if (isPlaying) 1f else 0f
+                updateWaveLoop()
+            }
+            invalidate()
+        }
 
     fun setColors(accentArgb: Int, trackArgb: Int) {
         val nextInactive = ColorUtils.setAlphaComponent(trackArgb, 90)
@@ -101,6 +121,10 @@ class WavySeekBarView(
     private fun animateAmplitude(target: Float) {
         ampAnimator?.cancel()
         ampAnimator = null
+        if (flatOriginStyle) {
+            ampFactor = 0f
+            return
+        }
         if (!isAttachedToWindow || !windowVisible) {
             ampFactor = target
             return
@@ -120,7 +144,7 @@ class WavySeekBarView(
     }
 
     private fun updateWaveLoop() {
-        val shouldRun = isPlaying && isAttachedToWindow && windowVisible
+        val shouldRun = !flatOriginStyle && isPlaying && isAttachedToWindow && windowVisible
         if (shouldRun) {
             if (waveAnimator == null) {
                 val twoPi = (PI * 2.0).toFloat()
@@ -178,6 +202,11 @@ class WavySeekBarView(
         val cy = h / 2f
         val thumbX = startX + trackW * progressFraction
 
+        if (flatOriginStyle) {
+            drawFlatOriginBar(canvas, startX, endX, cy, thumbX)
+            return
+        }
+
         // Inactive right track
         val inactiveStart = (thumbX + gapPx).coerceAtMost(endX)
         if (inactiveStart < endX) {
@@ -222,6 +251,31 @@ class WavySeekBarView(
             tw / 2f,
             thumbPaint
         )
+    }
+
+    private fun drawFlatOriginBar(
+        canvas: Canvas,
+        startX: Float,
+        endX: Float,
+        cy: Float,
+        thumbX: Float
+    ) {
+        val prevActiveW = activePaint.strokeWidth
+        val prevInactiveW = inactivePaint.strokeWidth
+        val strokeW = if (isDragging) flatTrackDragHeightPx else flatTrackHeightPx
+        activePaint.strokeWidth = strokeW
+        inactivePaint.strokeWidth = strokeW
+
+        canvas.drawLine(startX, cy, endX, cy, inactivePaint)
+        if (thumbX > startX + 0.5f) {
+            canvas.drawLine(startX, cy, thumbX, cy, activePaint)
+        }
+        if (isDragging) {
+            canvas.drawCircle(thumbX, cy, flatDragKnobRadiusPx, thumbPaint)
+        }
+
+        activePaint.strokeWidth = prevActiveW
+        inactivePaint.strokeWidth = prevInactiveW
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

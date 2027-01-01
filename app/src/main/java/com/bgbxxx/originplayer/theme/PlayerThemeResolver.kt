@@ -22,7 +22,8 @@ data class PlayerPalette(
     val accentArgb: Int,
     val onAccentArgb: Int,
     val onSurfaceArgb: Int,
-    val onSurfaceMutedArgb: Int
+    val onSurfaceMutedArgb: Int,
+    val richSurfaceArgb: Int = surfaceIslandArgb
 )
 
 object PlayerThemeResolver {
@@ -88,7 +89,14 @@ object PlayerThemeResolver {
                 val darkTint = palette.getDarkMutedColor(
                     palette.getDarkVibrantColor(0xFF181316.toInt())
                 )
-                buildMd3eDarkPalette(seedAccent, darkTint, ensureReadableAccent = true)
+                val richSeed = palette.darkVibrantSwatch?.rgb
+                    ?: palette.vibrantSwatch?.rgb
+                    ?: palette.dominantSwatch?.rgb
+                    ?: palette.darkMutedSwatch?.rgb
+                    ?: palette.mutedSwatch?.rgb
+                    ?: darkTint
+                val richTint = buildRichOriginSurface(richSeed)
+                buildMd3eDarkPalette(seedAccent, darkTint, ensureReadableAccent = true, richSurfaceArgb = richTint)
             } finally {
                 softwareCopy?.recycle()
             }
@@ -106,12 +114,35 @@ object PlayerThemeResolver {
         return runCatching {
             val accent = context.getColor(android.R.color.system_accent1_200)
             val surface = context.getColor(android.R.color.system_neutral1_900)
-            buildMd3eDarkPalette(accent, surface, ensureReadableAccent = true)
+            val richTint = buildRichOriginSurface(accent)
+            buildMd3eDarkPalette(accent, surface, ensureReadableAccent = true, richSurfaceArgb = richTint)
         }.getOrNull()
     }
 
     private fun fromCustom(config: CustomColorConfig): PlayerPalette =
-        buildMd3eDarkPalette(config.accentArgb, config.surfaceArgb, ensureReadableAccent = false)
+        buildMd3eDarkPalette(
+            config.accentArgb,
+            config.surfaceArgb,
+            ensureReadableAccent = false,
+            richSurfaceArgb = ColorUtils.setAlphaComponent(config.surfaceArgb, 255)
+        )
+
+    private fun buildRichOriginSurface(seedArgb: Int): Int {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(seedArgb, hsl)
+        // Preserve vivid hue (crimson, navy, forest, etc.) while keeping lightness deep & velvety
+        if (hsl[1] > 0.08f) {
+            hsl[1] = hsl[1].coerceIn(0.32f, 0.84f)
+            hsl[2] = hsl[2].coerceIn(0.11f, 0.19f)
+        } else {
+            hsl[2] = hsl[2].coerceIn(0.09f, 0.15f)
+        }
+        val deepColor = ColorUtils.HSLToColor(hsl)
+        return ColorUtils.setAlphaComponent(
+            ColorUtils.blendARGB(0xFF0A090B.toInt(), deepColor, 0.88f),
+            255
+        )
+    }
 
     private fun liftAccentLightness(colorArgb: Int): Int {
         val hsl = FloatArray(3)
@@ -125,7 +156,8 @@ object PlayerThemeResolver {
     private fun buildMd3eDarkPalette(
         accentArgb: Int,
         baseDarkArgb: Int,
-        ensureReadableAccent: Boolean
+        ensureReadableAccent: Boolean,
+        richSurfaceArgb: Int = ColorUtils.setAlphaComponent(ColorUtils.blendARGB(0xFF121012.toInt(), baseDarkArgb, 0.28f), 255)
     ): PlayerPalette {
         val finalAccent = if (ensureReadableAccent) liftAccentLightness(accentArgb) else accentArgb
         val deepSurface = ColorUtils.blendARGB(0xFF121012.toInt(), baseDarkArgb, 0.28f)
@@ -142,7 +174,8 @@ object PlayerThemeResolver {
             accentArgb = finalAccent,
             onAccentArgb = onAccent,
             onSurfaceArgb = 0xFFF6EEF0.toInt(),
-            onSurfaceMutedArgb = 0xFFBBAEB3.toInt()
+            onSurfaceMutedArgb = 0xFFBBAEB3.toInt(),
+            richSurfaceArgb = ColorUtils.setAlphaComponent(richSurfaceArgb, 255)
         )
     }
 }

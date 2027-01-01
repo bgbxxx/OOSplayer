@@ -20,7 +20,7 @@ object PlayerOverlayGeometry {
 
     fun basePortraitSizeDp(style: PlayerCardStyle): Pair<Float, Float> = when (style) {
         PlayerCardStyle.COMPACT -> 304f to 212f
-        PlayerCardStyle.ORIGIN_CARD -> 308f to 442f
+        PlayerCardStyle.ORIGIN_CARD -> 312f to 468f
         PlayerCardStyle.ARTWORK_GLASS -> 304f to 220f
         PlayerCardStyle.VINYL -> 316f to 200f
         PlayerCardStyle.MINI_PILL -> 332f to 92f
@@ -28,7 +28,7 @@ object PlayerOverlayGeometry {
 
     fun baseLandscapeSizeDp(style: PlayerCardStyle): Pair<Float, Float> = when (style) {
         PlayerCardStyle.COMPACT -> 276f to 236f
-        PlayerCardStyle.ORIGIN_CARD -> 468f to 256f
+        PlayerCardStyle.ORIGIN_CARD -> 476f to 256f
         PlayerCardStyle.ARTWORK_GLASS -> 276f to 236f
         PlayerCardStyle.VINYL -> 288f to 244f
         PlayerCardStyle.MINI_PILL -> 300f to 96f
@@ -115,12 +115,11 @@ object PlayerOverlayGeometry {
         val hPx = heightDp * safeDensity
         val maxTopPx = (screenH - bottomMarginPx - hPx).coerceAtLeast(minTopPx)
 
-        val effectivePos = if (verticalPositionPct in 0..100) {
-            verticalPositionPct / 100f
-        } else if (cardStyle == PlayerCardStyle.ORIGIN_CARD || isLandscape) {
-            0.5f
-        } else {
-            0.0f
+        val effectivePos = when {
+            verticalPositionPct in 0..100 -> verticalPositionPct / 100f
+            cardStyle == PlayerCardStyle.ORIGIN_CARD && !isLandscape -> 0.42f
+            cardStyle == PlayerCardStyle.ORIGIN_CARD || isLandscape -> 0.5f
+            else -> 0.0f
         }
 
         val topPx = (maxTopPx - (maxTopPx - minTopPx) * effectivePos).coerceIn(minTopPx, maxTopPx)
