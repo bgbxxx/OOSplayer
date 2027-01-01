@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.BlurFallbackMode
 import com.bgbxxx.originplayer.data.EdgeSide
+import com.bgbxxx.originplayer.data.EdgeTriggerVisibility
 import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
@@ -85,6 +86,8 @@ class OverlayWindowManager(
     private var triggerPassThroughActive: Boolean = false
     private var triggerPassThroughDispatchRunnable: Runnable? = null
     private var triggerPassThroughRestoreRunnable: Runnable? = null
+    private var wasAnySessionPlaying: Boolean = false
+    private var mediaHideGraceUntilMs: Long = 0L
     private var sizePreviewView: WindowSizePreviewView? = null
     private var lastSizePreviewWindowType: Int = -1
 
@@ -284,6 +287,8 @@ class OverlayWindowManager(
         triggerPassThroughActive = false
         triggerPassThroughDispatchRunnable = null
         triggerPassThroughRestoreRunnable = null
+        mediaHideGraceUntilMs = 0L
+        wasAnySessionPlaying = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterAudioCallback()
         if (screenReceiverRegistered) {
@@ -408,16 +413,33 @@ class OverlayWindowManager(
         val effectiveLandscape = m.effectiveLandscape(lastLandscape)
         val (session, sessionIndex, sessionCount) = activeSessionInfo()
 
+        val anyPlaying = lastSessions.any { it.isPlaying }
+        if (anyPlaying) {
+            wasAnySessionPlaying = true
+            mediaHideGraceUntilMs = 0L
+        } else if (wasAnySessionPlaying) {
+            wasAnySessionPlaying = false
+            // Brief grace window avoids blinking the strip during track-change buffering when a session still exists
+            mediaHideGraceUntilMs = if (lastSessions.isNotEmpty() && !playerOpen) now + MEDIA_HIDE_GRACE_MS else 0L
+        } else if (lastSessions.isEmpty()) {
+            mediaHideGraceUntilMs = 0L
+        }
+
         val playerOpen = isAnyPlayerShown()
         val allowedInOrientation = !effectiveLandscape || lastSettings.allowLandscape
         val blockedByKeyboard = canUseA11yOverlay && lastSettings.hideOnKeyboard && lastKeyboardVisible
         val blockedByLockscreen = lastSettings.blockOnLockscreen && keyguardLocked
         val paused = lastSettings.overlayPaused
+        val allowedByMediaState = when (lastSettings.triggerVisibility) {
+            EdgeTriggerVisibility.ALWAYS -> true
+            EdgeTriggerVisibility.ACTIVE_MEDIA -> lastSessions.isNotEmpty()
+            EdgeTriggerVisibility.PLAYING_ONLY -> anyPlaying || (lastSessions.isNotEmpty() && now < mediaHideGraceUntilMs)
+        }
 
         val gestureHighlight = lastPreview.gestureZonePinned ||
             lastPreview.gestureZonePulseUntilMs > now
-        if (!playerOpen && ((!paused && !blockedByKeyboard && !blockedByLockscreen && allowedInOrientation) || gestureHighlight)) {
-            ensureEdgeTriggerAttached(m, gestureHighlight, isPlaying = session?.isPlaying == true)
+        if (!playerOpen && ((!paused && !blockedByKeyboard && !blockedByLockscreen && allowedInOrientation && allowedByMediaState) || gestureHighlight)) {
+            ensureEdgeTriggerAttached(m, gestureHighlight, isPlaying = anyPlaying)
         } else {
             removeEdgeTrigger()
         }
@@ -471,9 +493,11 @@ class OverlayWindowManager(
         _triggerAttached.value = edgeTriggerView != null
 
         mainHandler.removeCallbacks(refreshPreviewRunnable)
+        val mediaGraceExpiry = if (lastSettings.triggerVisibility == EdgeTriggerVisibility.PLAYING_ONLY && mediaHideGraceUntilMs > now) mediaHideGraceUntilMs else 0L
         val nextExpiry = listOf(
             lastPreview.gestureZonePulseUntilMs,
-            lastPreview.windowSizePulseUntilMs
+            lastPreview.windowSizePulseUntilMs,
+            mediaGraceExpiry
         ).filter { it > now }.minOrNull()
         if (nextExpiry != null) {
             mainHandler.postDelayed(refreshPreviewRunnable, (nextExpiry - now) + 32L)
@@ -791,6 +815,14 @@ class OverlayWindowManager(
         if (!bypassGuards && lastSettings.overlayPaused) return
         if (!bypassGuards && lastSettings.blockOnLockscreen && keyguardLocked) return
         if (!bypassGuards && canUseA11yOverlay && lastSettings.hideOnKeyboard && lastKeyboardVisible) return
+        if (!bypassGuards) {
+            val mediaAllowed = when (lastSettings.triggerVisibility) {
+                EdgeTriggerVisibility.ALWAYS -> true
+                EdgeTriggerVisibility.ACTIVE_MEDIA -> lastSessions.isNotEmpty()
+                EdgeTriggerVisibility.PLAYING_ONLY -> lastSessions.any { it.isPlaying }
+            }
+            if (!mediaAllowed) return
+        }
 
         removeSizePreview()
         removeEdgeTrigger()
@@ -1307,6 +1339,7 @@ class OverlayWindowManager(
         private const val ORIGIN_CARD_GRACE_MS = 350L
         private const val PASS_THROUGH_SYNC_DELAY_MS = 32L
         private const val PASS_THROUGH_RESTORE_SAFETY_MS = 320L
+        private const val MEDIA_HIDE_GRACE_MS = 500L
 
         private val _triggerAttached = MutableStateFlow(false)
         val triggerAttached: StateFlow<Boolean> = _triggerAttached.asStateFlow()

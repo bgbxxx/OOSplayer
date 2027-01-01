@@ -18,4 +18,5 @@
 -keep enum com.bgbxxx.originplayer.data.EdgeSide { *; }
 -keep enum com.bgbxxx.originplayer.data.PlayerCardStyle { *; }
 -keep enum com.bgbxxx.originplayer.data.BlurFallbackMode { *; }
+-keep enum com.bgbxxx.originplayer.data.EdgeTriggerVisibility { *; }
 # OverlayHostMode is internal-only (no valueOf() lookup)

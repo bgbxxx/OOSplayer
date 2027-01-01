@@ -122,6 +122,12 @@
     <string name="edge_indicator_wave_title">MD3E-волна при воспроизведении</string>
     <string name="edge_indicator_wave_sub">Плавная вертикальная волна пока играет музыка (пауза при выключенном экране)</string>
 
+    <string name="trigger_visibility_label">Показывать полоску свайпа</string>
+    <string name="trigger_visibility_sub">Автоматически прятать зону свайпа и индикатор, когда музыка не играет</string>
+    <string name="trigger_visibility_always">Всегда</string>
+    <string name="trigger_visibility_active">Есть плеер</string>
+    <string name="trigger_visibility_playing">Когда играет</string>
+
     <string name="auto_hide_label">Автоскрытие панели</string>
     <string name="auto_hide_off">Выкл</string>
     <string name="auto_hide_sec_fmt">%1$d с</string>

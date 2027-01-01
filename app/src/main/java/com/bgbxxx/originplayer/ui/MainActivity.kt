@@ -83,6 +83,7 @@ import com.bgbxxx.originplayer.BuildConfig
 import com.bgbxxx.originplayer.R
 import com.bgbxxx.originplayer.data.BlurFallbackMode
 import com.bgbxxx.originplayer.data.EdgeSide
+import com.bgbxxx.originplayer.data.EdgeTriggerVisibility
 import com.bgbxxx.originplayer.data.PlayerCardStyle
 import com.bgbxxx.originplayer.data.PlayerPrefs
 import com.bgbxxx.originplayer.data.PlayerSettings
@@ -410,6 +411,9 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
                         onEdgeSideChange = { side ->
                             prefs.update { it.copy(edgeSide = side) }
                             OverlayPreviewBus.pulseGestureZone()
+                        },
+                        onTriggerVisibilityChange = { mode ->
+                            prefs.update { it.copy(triggerVisibility = mode) }
                         },
                         onScaleChange = { v ->
                             if (v != settings.scaleFactor) {
@@ -950,6 +954,7 @@ private fun LayoutSettingsCard(
     onCardStyleChange: (PlayerCardStyle) -> Unit,
     onBlurFallbackModeChange: (BlurFallbackMode) -> Unit,
     onEdgeSideChange: (EdgeSide) -> Unit,
+    onTriggerVisibilityChange: (EdgeTriggerVisibility) -> Unit,
     onScaleChange: (Float) -> Unit,
     onVerticalPositionChange: (Int) -> Unit,
     onBlurRadiusChange: (Int) -> Unit,
@@ -1383,6 +1388,39 @@ private fun LayoutSettingsCard(
                             checkedTrackColor = accent
                         )
                     )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.trigger_visibility_label),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = stringResource(R.string.trigger_visibility_sub),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val visModes = listOf(
+                        EdgeTriggerVisibility.ALWAYS to stringResource(R.string.trigger_visibility_always),
+                        EdgeTriggerVisibility.ACTIVE_MEDIA to stringResource(R.string.trigger_visibility_active),
+                        EdgeTriggerVisibility.PLAYING_ONLY to stringResource(R.string.trigger_visibility_playing)
+                    )
+                    visModes.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.triggerVisibility == mode,
+                            onClick = { onTriggerVisibilityChange(mode) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent,
+                                selectedLabelColor = onAccent
+                            )
+                        )
+                    }
                 }
             }
 

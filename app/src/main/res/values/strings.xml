@@ -122,6 +122,12 @@
     <string name="edge_indicator_wave_title">MD3E playback wave</string>
     <string name="edge_indicator_wave_sub">Smooth vertical wave while playing (pauses when screen is off)</string>
 
+    <string name="trigger_visibility_label">Show swipe strip</string>
+    <string name="trigger_visibility_sub">Automatically hide the edge zone and indicator when no media is playing</string>
+    <string name="trigger_visibility_always">Always</string>
+    <string name="trigger_visibility_active">Active player</string>
+    <string name="trigger_visibility_playing">While playing</string>
+
     <string name="auto_hide_label">Auto-hide panel</string>
     <string name="auto_hide_off">Off</string>
     <string name="auto_hide_sec_fmt">%1$ds</string>

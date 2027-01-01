@@ -27,6 +27,12 @@ enum class BlurFallbackMode {
     SCREENSHOT_BLUR
 }
 
+enum class EdgeTriggerVisibility {
+    ALWAYS,
+    ACTIVE_MEDIA,
+    PLAYING_ONLY
+}
+
 data class PlayerSettings(
     val colorSourceMode: ColorSourceMode = ColorSourceMode.ALBUM_ART,
     val customAccentArgb: Int = 0xFFF9B4C7.toInt(),
@@ -41,6 +47,7 @@ data class PlayerSettings(
     val triggerWidthDp: Int = 26,
     val triggerHeightDp: Int = 140,
     val triggerBottomOffsetDp: Int = 96,
+    val triggerVisibility: EdgeTriggerVisibility = EdgeTriggerVisibility.ALWAYS,
     val showEdgeIndicator: Boolean = false,
     val edgeIndicatorAlpha: Float = 0.54f,
     val edgeIndicatorWave: Boolean = false,
@@ -95,6 +102,7 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_TRIGGER_WIDTH, next.triggerWidthDp)
                 .putInt(KEY_TRIGGER_HEIGHT, next.triggerHeightDp)
                 .putInt(KEY_TRIGGER_OFFSET, next.triggerBottomOffsetDp)
+                .putString(KEY_TRIGGER_VISIBILITY, next.triggerVisibility.name)
                 .putBoolean(KEY_SHOW_EDGE_INDICATOR, next.showEdgeIndicator)
                 .putFloat(KEY_EDGE_INDICATOR_ALPHA, next.edgeIndicatorAlpha)
                 .putBoolean(KEY_EDGE_INDICATOR_WAVE, next.edgeIndicatorWave)
@@ -122,6 +130,7 @@ class PlayerPrefs(context: Context) {
         private const val KEY_TRIGGER_WIDTH = "trigger_width"
         private const val KEY_TRIGGER_HEIGHT = "trigger_height"
         private const val KEY_TRIGGER_OFFSET = "trigger_offset"
+        private const val KEY_TRIGGER_VISIBILITY = "trigger_visibility"
         private const val KEY_SHOW_EDGE_INDICATOR = "show_edge_indicator"
         private const val KEY_EDGE_INDICATOR_ALPHA = "edge_indicator_alpha"
         private const val KEY_EDGE_INDICATOR_WAVE = "edge_indicator_wave"
@@ -156,6 +165,9 @@ class PlayerPrefs(context: Context) {
             val edgeName = prefs.getString(KEY_EDGE_SIDE, EdgeSide.RIGHT.name)
             val edgeSide = runCatching { EdgeSide.valueOf(edgeName ?: "") }
                 .getOrDefault(EdgeSide.RIGHT)
+            val visName = prefs.getString(KEY_TRIGGER_VISIBILITY, EdgeTriggerVisibility.ALWAYS.name)
+            val triggerVisibility = runCatching { EdgeTriggerVisibility.valueOf(visName ?: "") }
+                .getOrDefault(EdgeTriggerVisibility.ALWAYS)
             return PlayerSettings(
                 colorSourceMode = mode,
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
@@ -170,6 +182,7 @@ class PlayerPrefs(context: Context) {
                 triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 26),
                 triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140),
                 triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96),
+                triggerVisibility = triggerVisibility,
                 showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false),
                 edgeIndicatorAlpha = prefs.getFloat(KEY_EDGE_INDICATOR_ALPHA, 0.54f),
                 edgeIndicatorWave = prefs.getBoolean(KEY_EDGE_INDICATOR_WAVE, false),
