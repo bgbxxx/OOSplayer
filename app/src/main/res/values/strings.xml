@@ -51,7 +51,7 @@
     <string name="perm_a11y_title">Accessibility (optional)</string>
     <string name="perm_a11y_sub">Only needed for keyboard hiding, lockscreen overlay &amp; AOSP screen blur</string>
     <string name="perm_overlay_title">Display over other apps</string>
-    <string name="perm_overlay_sub">Runs edge trigger &amp; player without Accessibility (keeps system UI above blur)</string>
+    <string name="perm_overlay_sub">Runs edge trigger &amp; player without Accessibility</string>
     <string name="perm_battery_title">Background activity</string>
     <string name="perm_battery_sub">Exempt from battery optimization</string>
 

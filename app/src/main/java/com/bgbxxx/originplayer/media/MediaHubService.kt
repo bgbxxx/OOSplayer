@@ -19,6 +19,8 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -66,10 +68,12 @@ class MediaHubService : NotificationListenerService() {
             get() = notificationAction != null || customAction != null || ratingType != null
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaSessionManager: MediaSessionManager? = null
     private val trackedControllers = LinkedHashMap<String, MediaController>()
     private val controllerCallbacks = LinkedHashMap<String, MediaController.Callback>()
     private val appLabelCache = HashMap<String, String>()
+    private val debouncedPublishRunnable = Runnable { publishSnapshots() }
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -86,7 +90,7 @@ class MediaHubService : NotificationListenerService() {
         val component = ComponentName(this, MediaHubService::class.java)
 
         runCatching {
-            manager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component)
+            manager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component, mainHandler)
             val current = manager?.getActiveSessions(component).orEmpty()
             syncControllers(current)
         }
@@ -98,17 +102,27 @@ class MediaHubService : NotificationListenerService() {
         OverlayHostCoordinator.onConfigurationChanged(newConfig)
     }
 
+    private fun isRelevantMediaNotification(sbn: StatusBarNotification?): Boolean {
+        val notif = sbn?.notification ?: return false
+        return isMediaStyleNotification(notif) || extractMediaSessionToken(notif) != null
+    }
+
+    private fun scheduleDebouncedPublish() {
+        mainHandler.removeCallbacks(debouncedPublishRunnable)
+        mainHandler.postDelayed(debouncedPublishRunnable, NOTIF_PUBLISH_DEBOUNCE_MS)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
-        if (pkg in trackedControllers) {
-            publishSnapshots()
+        if (pkg in trackedControllers && isRelevantMediaNotification(sbn)) {
+            scheduleDebouncedPublish()
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
-        if (pkg in trackedControllers) {
-            publishSnapshots()
+        if (pkg in trackedControllers && isRelevantMediaNotification(sbn)) {
+            scheduleDebouncedPublish()
         }
     }
 
@@ -116,6 +130,7 @@ class MediaHubService : NotificationListenerService() {
         _isConnected.value = false
         OverlayHostCoordinator.onMediaServiceDisconnected(this)
         cleanupControllers()
+        if (instanceRef?.get() === this) instanceRef = null
         super.onListenerDisconnected()
     }
 
@@ -128,6 +143,7 @@ class MediaHubService : NotificationListenerService() {
     }
 
     private fun cleanupControllers() {
+        mainHandler.removeCallbacks(debouncedPublishRunnable)
         runCatching {
             mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         }
@@ -140,12 +156,14 @@ class MediaHubService : NotificationListenerService() {
         controllerCallbacks.clear()
         appLabelCache.clear()
         _sessions.value = emptyList()
+        _selectedPackage.value = null
     }
 
     private fun syncControllers(controllers: List<MediaController>) {
+        // Preserve first (highest-priority) session per package when an app exposes multiple sessions
         val incomingByPkg = LinkedHashMap<String, MediaController>()
         for (c in controllers) {
-            incomingByPkg[c.packageName] = c
+            incomingByPkg.putIfAbsent(c.packageName, c)
         }
 
         val toRemove = trackedControllers.keys - incomingByPkg.keys
@@ -174,7 +192,7 @@ class MediaHubService : NotificationListenerService() {
                 }
                 trackedControllers[pkg] = controller
                 controllerCallbacks[pkg] = callback
-                runCatching { controller.registerCallback(callback) }
+                runCatching { controller.registerCallback(callback, mainHandler) }
             }
         }
 
@@ -219,9 +237,13 @@ class MediaHubService : NotificationListenerService() {
 
         _sessions.value = snapshots
         val currentSelected = _selectedPackage.value
-        if (currentSelected == null || snapshots.none { it.packageName == currentSelected }) {
-            _selectedPackage.value = snapshots.firstOrNull { it.isPlaying }?.packageName
-                ?: snapshots.firstOrNull()?.packageName
+        val selectedSnapshot = snapshots.firstOrNull { it.packageName == currentSelected }
+        val activePlaying = snapshots.firstOrNull { it.isPlaying }
+        if (selectedSnapshot == null) {
+            _selectedPackage.value = activePlaying?.packageName ?: snapshots.firstOrNull()?.packageName
+        } else if (!selectedSnapshot.isPlaying && activePlaying != null) {
+            // Auto-follow whichever player starts playing when the currently selected one is paused
+            _selectedPackage.value = activePlaying.packageName
         }
     }
 
@@ -462,6 +484,7 @@ class MediaHubService : NotificationListenerService() {
             "isFavorite"
         )
 
+        private const val NOTIF_PUBLISH_DEBOUNCE_MS = 80L
         private var instanceRef: WeakReference<MediaHubService>? = null
         private val appIconCache = LinkedHashMap<String, Drawable>(16, 0.75f, true)
 
@@ -510,16 +533,17 @@ class MediaHubService : NotificationListenerService() {
         private fun renderCleanButtonAppIcon(context: Context, raw: Drawable): Drawable {
             if (raw !is AdaptiveIconDrawable) return raw
             return runCatching {
+                val iconCopy = (raw.constantState?.newDrawable(context.resources)?.mutate() as? AdaptiveIconDrawable) ?: raw
                 val size = (128 * context.resources.displayMetrics.density / 3f).toInt().coerceIn(96, 160)
                 val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
                 // Standard Android adaptive icon viewport is 72dp inside 108dp canvas (1.5x scale)
                 val pad = (size * 0.25f).toInt()
-                raw.background?.let { bg ->
+                iconCopy.background?.mutate()?.let { bg ->
                     bg.setBounds(-pad, -pad, size + pad, size + pad)
                     bg.draw(canvas)
                 }
-                raw.foreground?.let { fg ->
+                iconCopy.foreground?.mutate()?.let { fg ->
                     fg.setBounds(-pad, -pad, size + pad, size + pad)
                     fg.draw(canvas)
                 }

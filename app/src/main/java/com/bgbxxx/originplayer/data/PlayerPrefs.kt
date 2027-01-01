@@ -49,6 +49,17 @@ data class PlayerSettings(
     val blockOnLockscreen: Boolean = false,
     val overlayPaused: Boolean = false
 ) {
+    fun sanitized(): PlayerSettings = copy(
+        blurRadiusDp = blurRadiusDp.coerceIn(0, 40),
+        scaleFactor = scaleFactor.coerceIn(0.75f, 1.25f),
+        playerVerticalPositionPct = playerVerticalPositionPct.coerceIn(-1, 100),
+        triggerWidthDp = triggerWidthDp.coerceIn(16, 48),
+        triggerHeightDp = triggerHeightDp.coerceIn(72, 196),
+        triggerBottomOffsetDp = triggerBottomOffsetDp.coerceIn(24, 320),
+        edgeIndicatorAlpha = edgeIndicatorAlpha.coerceIn(0.15f, 1.0f),
+        autoHideSeconds = autoHideSeconds.coerceIn(0, 30)
+    )
+
     fun toCustomColorConfig(): CustomColorConfig = CustomColorConfig(
         accentArgb = customAccentArgb,
         surfaceArgb = customSurfaceArgb
@@ -63,12 +74,13 @@ class PlayerPrefs(context: Context) {
     private val stateFlow: MutableStateFlow<PlayerSettings> = obtainSharedFlow(prefs)
     val settings: StateFlow<PlayerSettings> = stateFlow.asStateFlow()
 
-    fun read(): PlayerSettings = readFrom(prefs)
+    fun read(): PlayerSettings = stateFlow.value
 
     fun update(transform: (PlayerSettings) -> PlayerSettings) {
-        val updated = synchronized(LOCK) {
-            val current = readFrom(prefs)
-            val next = transform(current)
+        synchronized(LOCK) {
+            val current = stateFlow.value
+            val next = transform(current).sanitized()
+            if (next == current) return
             prefs.edit()
                 .putString(KEY_COLOR_MODE, next.colorSourceMode.name)
                 .putInt(KEY_CUSTOM_ACCENT, next.customAccentArgb)
@@ -77,23 +89,22 @@ class PlayerPrefs(context: Context) {
                 .putInt(KEY_BLUR_RADIUS_DP, next.blurRadiusDp)
                 .putString(KEY_BLUR_FALLBACK_MODE, next.blurFallbackMode.name)
                 .putFloat(KEY_SCALE_FACTOR, next.scaleFactor)
-                .putInt(KEY_PLAYER_VERTICAL_POS_PCT, next.playerVerticalPositionPct.coerceIn(-1, 100))
+                .putInt(KEY_PLAYER_VERTICAL_POS_PCT, next.playerVerticalPositionPct)
                 .putBoolean(KEY_ALLOW_LANDSCAPE, next.allowLandscape)
                 .putString(KEY_EDGE_SIDE, next.edgeSide.name)
                 .putInt(KEY_TRIGGER_WIDTH, next.triggerWidthDp)
                 .putInt(KEY_TRIGGER_HEIGHT, next.triggerHeightDp)
                 .putInt(KEY_TRIGGER_OFFSET, next.triggerBottomOffsetDp)
                 .putBoolean(KEY_SHOW_EDGE_INDICATOR, next.showEdgeIndicator)
-                .putFloat(KEY_EDGE_INDICATOR_ALPHA, next.edgeIndicatorAlpha.coerceIn(0.15f, 1.0f))
+                .putFloat(KEY_EDGE_INDICATOR_ALPHA, next.edgeIndicatorAlpha)
                 .putBoolean(KEY_EDGE_INDICATOR_WAVE, next.edgeIndicatorWave)
-                .putInt(KEY_AUTO_HIDE_SECONDS, next.autoHideSeconds.coerceIn(0, 30))
+                .putInt(KEY_AUTO_HIDE_SECONDS, next.autoHideSeconds)
                 .putBoolean(KEY_HIDE_ON_KEYBOARD, next.hideOnKeyboard)
                 .putBoolean(KEY_BLOCK_ON_LOCKSCREEN, next.blockOnLockscreen)
                 .putBoolean(KEY_OVERLAY_PAUSED, next.overlayPaused)
                 .apply()
-            next
+            stateFlow.value = next
         }
-        stateFlow.value = updated
     }
 
     companion object {
@@ -121,17 +132,13 @@ class PlayerPrefs(context: Context) {
 
         private val LOCK = Any()
 
-        // Single process-wide MutableStateFlow shared by MainActivity, EdgeAccessibilityService & TileService.
+        // Single process-wide MutableStateFlow shared by MainActivity, MediaHubService, EdgeAccessibilityService & TileService.
         // Avoids SharedPreferences WeakHashMap listener GC under R8 dead-field elimination.
         private var sharedStateFlow: MutableStateFlow<PlayerSettings>? = null
 
         private fun obtainSharedFlow(prefs: SharedPreferences): MutableStateFlow<PlayerSettings> {
             synchronized(LOCK) {
-                val existing = sharedStateFlow
-                if (existing != null) {
-                    existing.value = readFrom(prefs)
-                    return existing
-                }
+                sharedStateFlow?.let { return it }
                 return MutableStateFlow(readFrom(prefs)).also { sharedStateFlow = it }
             }
         }
@@ -154,23 +161,23 @@ class PlayerPrefs(context: Context) {
                 customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFFF9B4C7.toInt()),
                 customSurfaceArgb = prefs.getInt(KEY_CUSTOM_SURFACE, 0xFF181316.toInt()),
                 cardStyle = cardStyle,
-                blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22).coerceIn(0, 40),
+                blurRadiusDp = prefs.getInt(KEY_BLUR_RADIUS_DP, 22),
                 blurFallbackMode = blurFallback,
-                scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f).coerceIn(0.75f, 1.25f),
-                playerVerticalPositionPct = prefs.getInt(KEY_PLAYER_VERTICAL_POS_PCT, -1).coerceIn(-1, 100),
+                scaleFactor = prefs.getFloat(KEY_SCALE_FACTOR, 1.0f),
+                playerVerticalPositionPct = prefs.getInt(KEY_PLAYER_VERTICAL_POS_PCT, -1),
                 allowLandscape = prefs.getBoolean(KEY_ALLOW_LANDSCAPE, false),
                 edgeSide = edgeSide,
-                triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 26).coerceIn(16, 48),
-                triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140).coerceIn(72, 196),
-                triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96).coerceIn(24, 320),
+                triggerWidthDp = prefs.getInt(KEY_TRIGGER_WIDTH, 26),
+                triggerHeightDp = prefs.getInt(KEY_TRIGGER_HEIGHT, 140),
+                triggerBottomOffsetDp = prefs.getInt(KEY_TRIGGER_OFFSET, 96),
                 showEdgeIndicator = prefs.getBoolean(KEY_SHOW_EDGE_INDICATOR, false),
-                edgeIndicatorAlpha = prefs.getFloat(KEY_EDGE_INDICATOR_ALPHA, 0.54f).coerceIn(0.15f, 1.0f),
+                edgeIndicatorAlpha = prefs.getFloat(KEY_EDGE_INDICATOR_ALPHA, 0.54f),
                 edgeIndicatorWave = prefs.getBoolean(KEY_EDGE_INDICATOR_WAVE, false),
-                autoHideSeconds = prefs.getInt(KEY_AUTO_HIDE_SECONDS, 0).coerceIn(0, 30),
+                autoHideSeconds = prefs.getInt(KEY_AUTO_HIDE_SECONDS, 0),
                 hideOnKeyboard = prefs.getBoolean(KEY_HIDE_ON_KEYBOARD, true),
                 blockOnLockscreen = prefs.getBoolean(KEY_BLOCK_ON_LOCKSCREEN, false),
                 overlayPaused = prefs.getBoolean(KEY_OVERLAY_PAUSED, false)
-            )
+            ).sanitized()
         }
     }
 }

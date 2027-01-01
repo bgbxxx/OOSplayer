@@ -27,6 +27,10 @@ data class PlayerPalette(
 
 object PlayerThemeResolver {
 
+    private const val MAX_CACHE_ENTRIES = 8
+    private const val PALETTE_AREA_PX = 64 * 64
+    private const val MIN_ACCENT_LIGHTNESS = 0.62f
+
     private data class AlbumArtCacheKey(
         val identityHash: Int,
         val generationId: Int,
@@ -35,8 +39,11 @@ object PlayerThemeResolver {
     )
 
     private val cacheLock = Any()
-    private var lastArtKey: AlbumArtCacheKey? = null
-    private var lastArtPalette: PlayerPalette? = null
+    private val artPaletteCache = object : LinkedHashMap<AlbumArtCacheKey, PlayerPalette>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AlbumArtCacheKey, PlayerPalette>?): Boolean {
+            return size > MAX_CACHE_ENTRIES
+        }
+    }
 
     fun resolve(
         context: Context,
@@ -58,9 +65,7 @@ object PlayerThemeResolver {
             height = bitmap.height
         )
         synchronized(cacheLock) {
-            if (lastArtKey == key && lastArtPalette != null) {
-                return lastArtPalette
-            }
+            artPaletteCache[key]?.let { return it }
         }
 
         val computed = runCatching {
@@ -71,7 +76,10 @@ object PlayerThemeResolver {
             }
             val target = softwareCopy ?: bitmap
             try {
-                val palette = Palette.from(target).maximumColorCount(16).generate()
+                val palette = Palette.from(target)
+                    .resizeBitmapArea(PALETTE_AREA_PX)
+                    .maximumColorCount(16)
+                    .generate()
                 val seedAccent = palette.getLightVibrantColor(
                     palette.getVibrantColor(
                         palette.getLightMutedColor(0xFFF9B4C7.toInt())
@@ -80,7 +88,7 @@ object PlayerThemeResolver {
                 val darkTint = palette.getDarkMutedColor(
                     palette.getDarkVibrantColor(0xFF181316.toInt())
                 )
-                buildMd3eDarkPalette(seedAccent, darkTint)
+                buildMd3eDarkPalette(seedAccent, darkTint, ensureReadableAccent = true)
             } finally {
                 softwareCopy?.recycle()
             }
@@ -88,8 +96,7 @@ object PlayerThemeResolver {
 
         if (computed != null) {
             synchronized(cacheLock) {
-                lastArtKey = key
-                lastArtPalette = computed
+                artPaletteCache[key] = computed
             }
         }
         return computed
@@ -99,20 +106,31 @@ object PlayerThemeResolver {
         return runCatching {
             val accent = context.getColor(android.R.color.system_accent1_200)
             val surface = context.getColor(android.R.color.system_neutral1_900)
-            buildMd3eDarkPalette(accent, surface)
+            buildMd3eDarkPalette(accent, surface, ensureReadableAccent = true)
         }.getOrNull()
     }
 
     private fun fromCustom(config: CustomColorConfig): PlayerPalette =
-        buildMd3eDarkPalette(config.accentArgb, config.surfaceArgb)
+        buildMd3eDarkPalette(config.accentArgb, config.surfaceArgb, ensureReadableAccent = false)
+
+    private fun liftAccentLightness(colorArgb: Int): Int {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorArgb, hsl)
+        if (hsl[2] >= MIN_ACCENT_LIGHTNESS) return colorArgb
+        hsl[2] = MIN_ACCENT_LIGHTNESS
+        if (hsl[1] > 0.72f) hsl[1] = 0.72f
+        return ColorUtils.HSLToColor(hsl)
+    }
 
     private fun buildMd3eDarkPalette(
         accentArgb: Int,
-        baseDarkArgb: Int
+        baseDarkArgb: Int,
+        ensureReadableAccent: Boolean
     ): PlayerPalette {
+        val finalAccent = if (ensureReadableAccent) liftAccentLightness(accentArgb) else accentArgb
         val deepSurface = ColorUtils.blendARGB(0xFF121012.toInt(), baseDarkArgb, 0.28f)
-        val pillSurface = ColorUtils.blendARGB(0xFF221E22.toInt(), accentArgb, 0.14f)
-        val onAccent = if (ColorUtils.calculateLuminance(accentArgb) > 0.45) {
+        val pillSurface = ColorUtils.blendARGB(0xFF221E22.toInt(), finalAccent, 0.14f)
+        val onAccent = if (ColorUtils.calculateLuminance(finalAccent) > 0.45) {
             0xFF1A1114.toInt()
         } else {
             0xFFF8F2F4.toInt()
@@ -121,7 +139,7 @@ object PlayerThemeResolver {
         return PlayerPalette(
             surfaceIslandArgb = ColorUtils.setAlphaComponent(deepSurface, 224),
             surfacePillArgb = ColorUtils.setAlphaComponent(pillSurface, 212),
-            accentArgb = accentArgb,
+            accentArgb = finalAccent,
             onAccentArgb = onAccent,
             onSurfaceArgb = 0xFFF6EEF0.toInt(),
             onSurfaceMutedArgb = 0xFFBBAEB3.toInt()

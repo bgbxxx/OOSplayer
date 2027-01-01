@@ -2,6 +2,7 @@ package com.bgbxxx.originplayer.media
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRouter2
@@ -23,19 +24,41 @@ object AudioOutputHelper {
         "com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG"
     private const val EXTRA_PACKAGE_NAME = "package_name"
 
+    private val mediaAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
+
     fun resolveCurrentOutputType(context: Context): AudioOutputType {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return AudioOutputType.SPEAKER
-        val devices = runCatching {
-            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        }.getOrNull() ?: return AudioOutputType.SPEAKER
 
+        // On Android 13+, query the ACTIVE media routing devices rather than all connected devices
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val activeDevices = runCatching {
+                am.getAudioDevicesForAttributes(mediaAttributes)
+            }.getOrNull()
+            if (!activeDevices.isNullOrEmpty()) {
+                return classifyDevices(activeDevices)
+            }
+        }
+
+        val allOutputs = runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        }.getOrNull() ?: return AudioOutputType.SPEAKER
+        return classifyDevices(allOutputs)
+    }
+
+    private fun classifyDevices(devices: List<AudioDeviceInfo>): AudioOutputType {
         var hasWired = false
         for (dev in devices) {
             when (dev.type) {
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
                 AudioDeviceInfo.TYPE_BLE_HEADSET,
                 AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_BROADCAST,
                 AudioDeviceInfo.TYPE_HEARING_AID -> return AudioOutputType.BLUETOOTH
 
                 AudioDeviceInfo.TYPE_WIRED_HEADSET,

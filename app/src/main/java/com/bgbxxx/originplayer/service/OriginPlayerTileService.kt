@@ -15,6 +15,8 @@ import com.bgbxxx.originplayer.ui.MainActivity
 
 class OriginPlayerTileService : TileService() {
 
+    private val prefs: PlayerPrefs by lazy { PlayerPrefs(applicationContext) }
+
     override fun onStartListening() {
         super.onStartListening()
         OverlayHostCoordinator.reconcile(this)
@@ -28,7 +30,6 @@ class OriginPlayerTileService : TileService() {
             syncTile()
             return
         }
-        val prefs = PlayerPrefs(this)
         prefs.update { it.copy(overlayPaused = !it.overlayPaused) }
         syncTile()
     }
@@ -56,14 +57,15 @@ class OriginPlayerTileService : TileService() {
     private fun syncTile() {
         val tile = qsTile ?: return
         val hostActive = OverlayHostCoordinator.isHostActive.value
-        val paused = PlayerPrefs(this).read().overlayPaused
+        val paused = prefs.read().overlayPaused
 
         tile.label = getString(R.string.app_name)
         tile.icon = Icon.createWithResource(this, R.drawable.ic_md3_music_note)
 
         when {
             !hostActive -> {
-                tile.state = Tile.STATE_UNAVAILABLE
+                // Keep tile clickable (STATE_INACTIVE instead of STATE_UNAVAILABLE) so tap opens settings
+                tile.state = Tile.STATE_INACTIVE
                 tile.subtitle = getString(R.string.qs_tile_disabled)
             }
             paused -> {

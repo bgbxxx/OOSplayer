@@ -51,7 +51,7 @@
     <string name="perm_a11y_title">Спец. возможности (опционально)</string>
     <string name="perm_a11y_sub">Нужны только для скрытия при клавиатуре, локскрина и AOSP-блюра по скриншоту</string>
     <string name="perm_overlay_title">Поверх других приложений</string>
-    <string name="perm_overlay_sub">Работа полоски и плеера без спец. возможностей (плюс громкость поверх блюра)</string>
+    <string name="perm_overlay_sub">Работа полоски жеста и плеера без спец. возможностей</string>
     <string name="perm_battery_title">Фоновая работа</string>
     <string name="perm_battery_sub">Исключение из энергосбережения</string>
 

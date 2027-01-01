@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-release:
     runs-on: ubuntu-latest
@@ -125,13 +129,7 @@ jobs:
               --notes-file release_notes.md \
               --target "$GITHUB_SHA"
           else
-            OLD_ASSETS=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' || true)
-            for asset in $OLD_ASSETS; do
-              if [[ ("$asset" == *.apk || "$asset" == *.zip) && "$asset" != "$VERSIONED_APK" && "$asset" != "$SRC_ZIP" ]]; then
-                gh release delete-asset "$RELEASE_TAG" "$asset" -y || true
-              fi
-            done
-
+            # Upload new assets first so a failed upload never leaves 'latest' empty
             gh release upload "$RELEASE_TAG" "$VERSIONED_APK" "$SRC_ZIP" --clobber
             gh release edit "$RELEASE_TAG" \
               --prerelease=false \
@@ -139,6 +137,13 @@ jobs:
               --title "$TITLE" \
               --notes-file release_notes.md \
               --target "$GITHUB_SHA"
+
+            OLD_ASSETS=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' || true)
+            for asset in $OLD_ASSETS; do
+              if [[ ("$asset" == *.apk || "$asset" == *.zip) && "$asset" != "$VERSIONED_APK" && "$asset" != "$SRC_ZIP" ]]; then
+                gh release delete-asset "$RELEASE_TAG" "$asset" -y || true
+              fi
+            done
           fi
 
           rm -f "${RUNNER_TEMP}/release.jks"

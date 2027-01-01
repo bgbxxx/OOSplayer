@@ -14,6 +14,15 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="com.android.settings.panel.action.MEDIA_OUTPUT" />
+        </intent>
+        <intent>
+            <action android:name="com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.panel.action.VOLUME" />
+        </intent>
     </queries>
 
     <application
@@ -47,7 +56,7 @@
 
         <service
             android:name=".media.MediaHubService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/media_service_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
@@ -57,7 +66,7 @@
 
         <service
             android:name=".service.EdgeAccessibilityService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
