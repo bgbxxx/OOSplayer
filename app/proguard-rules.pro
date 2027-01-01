@@ -13,6 +13,7 @@
 -keep class com.bgbxxx.originplayer.overlay.WavySeekBarView { *; }
 -keep class com.bgbxxx.originplayer.overlay.VinylDiscView { *; }
 -keep class com.bgbxxx.originplayer.overlay.BackdropBlurView { *; }
+-keep class com.bgbxxx.originplayer.overlay.OriginCardActivity { *; }
 -keep enum com.bgbxxx.originplayer.theme.ColorSourceMode { *; }
 -keep enum com.bgbxxx.originplayer.data.EdgeSide { *; }
 -keep enum com.bgbxxx.originplayer.data.PlayerCardStyle { *; }

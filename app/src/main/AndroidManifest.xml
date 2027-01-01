@@ -34,6 +34,17 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".overlay.OriginCardActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:screenOrientation="behind"
+            android:taskAffinity=""
+            android:theme="@style/Theme.OriginCardActivity" />
+
         <service
             android:name=".media.MediaHubService"
             android:exported="false"

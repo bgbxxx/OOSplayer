@@ -96,6 +96,7 @@ class PlayerOverlayView(
     // ORIGIN_CARD extra buttons: settings gear (top-right) and player switcher (bottom-left)
     private var settingsBtn: ImageView? = null
     private val settingsBtnBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private var originControlsRow: LinearLayout? = null
     private var playerSwitchContainer: FrameLayout? = null
     private var playerSwitchIconClip: FrameLayout? = null
     private var playerSwitchIcon: ImageView? = null
@@ -966,7 +967,10 @@ class PlayerOverlayView(
         val controlsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
+        originControlsRow = controlsRow
         controlsRow.addView(switchBox)
         controlsRow.addView(
             buttonGroup,
@@ -981,6 +985,8 @@ class PlayerOverlayView(
 
             val rightCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
             }
             rightCol.addView(
@@ -1771,9 +1777,12 @@ class PlayerOverlayView(
         val btnH = min(dp(desiredBtnDp * scale).roundToInt(), unitBtnW)
             .coerceAtLeast(dp(26f).roundToInt())
 
+        // Apply topMargin on controlsRow itself — putting topMargin on children of a
+        // CENTER_VERTICAL horizontal LinearLayout shifts them downward by +topMargin/2 and clips bottoms.
+        (originControlsRow?.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10f * scale).roundToInt()
         playerSwitchContainer?.layoutParams = LinearLayout.LayoutParams(btnH, btnH).apply {
             marginEnd = btnGap
-            topMargin = dp(10f * scale).roundToInt()
+            topMargin = 0
         }
         playerSwitchIconClip?.invalidateOutline()
         playerSwitchBadge?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f * scale)
@@ -1782,7 +1791,7 @@ class PlayerOverlayView(
         applyStandardButtonMetrics(
             scale = scale,
             btnHeightDp = desiredBtnDp,
-            topMarginDp = 10f,
+            topMarginDp = 0f,
             maxSquareHeightPx = unitBtnW,
             btnGapDp = btnGapDp
         )
