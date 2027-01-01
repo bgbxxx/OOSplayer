@@ -16,9 +16,13 @@ enum class EdgeSide {
 enum class PlayerCardStyle {
     COMPACT,
     ORIGIN_CARD,
+    MD3E_CARD,
     ARTWORK_GLASS,
     VINYL,
-    MINI_PILL
+    MINI_PILL;
+
+    val isFullscreenBackdrop: Boolean
+        get() = this == ORIGIN_CARD || this == MD3E_CARD
 }
 
 enum class BlurFallbackMode {

@@ -67,6 +67,7 @@
     <string name="card_style_label">Card style</string>
     <string name="style_compact">Compact</string>
     <string name="style_origin_card">Origin Card</string>
+    <string name="style_md3e_card">MD3E Card</string>
     <string name="style_artwork_glass">Artwork Glass</string>
     <string name="style_vinyl">Vinyl</string>
     <string name="style_mini_pill">Mini Pill</string>
@@ -92,7 +93,7 @@
     <string name="app_filter_dialog_block_title">Ignore selected apps</string>
     <string name="app_filter_search_hint">Search apps…</string>
     <string name="app_filter_no_matches">No matching apps</string>
-    <string name="app_filter_media_badge">Media</string>
+    <string name="app_filter_show_system">Show system apps</string>
     <string name="app_filter_done_btn">Done</string>
 
     <!-- Layout & gesture settings -->

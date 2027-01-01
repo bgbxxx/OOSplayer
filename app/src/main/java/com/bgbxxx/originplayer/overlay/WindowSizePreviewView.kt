@@ -127,6 +127,39 @@ class WindowSizePreviewView(context: Context) : View(context) {
                     canvas.drawCircle(s.cardRect.centerX(), innerBottom - dp(18f * scale), dotR, accentFillPaint)
                 }
             }
+            PlayerCardStyle.MD3E_CARD -> {
+                if (s.isLandscape) {
+                    val artSize = minOf(innerH, innerW * 0.42f)
+                    tmpRect.set(innerLeft, innerTop, innerLeft + artSize, innerTop + artSize)
+                    canvas.drawRoundRect(tmpRect, dp(20f * scale), dp(20f * scale), skeletonPaint)
+                    val rx = tmpRect.right + dp(12f * scale)
+                    val rw = (innerRight - rx).coerceAtLeast(1f)
+                    drawWave(canvas, rx, innerTop + artSize * 0.56f, rw, scale)
+                    val pillH = dp(38f * scale)
+                    tmpRect.set(rx + rw * 0.34f, innerBottom - pillH, rx + rw * 0.66f, innerBottom)
+                    canvas.drawRoundRect(tmpRect, dp(14f * scale), dp(14f * scale), accentFillPaint)
+                } else {
+                    val artSize = minOf(innerW, innerH * 0.52f)
+                    val artLeft = s.cardRect.centerX() - artSize / 2f
+                    val artTop = innerTop + dp(28f * scale)
+                    tmpRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
+                    canvas.drawRoundRect(tmpRect, dp(22f * scale), dp(22f * scale), skeletonPaint)
+
+                    val titleY = tmpRect.bottom + dp(14f * scale)
+                    tmpRect.set(innerLeft, titleY, innerLeft + innerW * 0.7f, titleY + dp(12f * scale))
+                    canvas.drawRoundRect(tmpRect, dp(6f * scale), dp(6f * scale), skeletonPaint)
+
+                    val waveY = tmpRect.bottom + dp(22f * scale)
+                    if (waveY < innerBottom - dp(48f * scale)) {
+                        drawWave(canvas, innerLeft, waveY, innerW, scale)
+                    }
+
+                    val pillH = dp(42f * scale)
+                    val cx = s.cardRect.centerX()
+                    tmpRect.set(cx - dp(28f * scale), innerBottom - pillH, cx + dp(28f * scale), innerBottom)
+                    canvas.drawRoundRect(tmpRect, dp(16f * scale), dp(16f * scale), accentFillPaint)
+                }
+            }
             PlayerCardStyle.ARTWORK_GLASS -> {
                 val pillTopH = dp(18f * scale)
                 tmpRect.set(innerLeft, innerTop, innerLeft + innerW * 0.34f, innerTop + pillTopH)

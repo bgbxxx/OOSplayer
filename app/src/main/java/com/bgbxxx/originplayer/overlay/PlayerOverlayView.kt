@@ -73,7 +73,7 @@ class PlayerOverlayView(
     private val onDismissFinished: () -> Unit
 ) : FrameLayout(context) {
 
-    private val isFullscreenMode: Boolean = (cardStyle == PlayerCardStyle.ORIGIN_CARD)
+    private val isFullscreenMode: Boolean = cardStyle.isFullscreenBackdrop
     private val outwardSign: Float = if (edgeSide == EdgeSide.LEFT) -1f else 1f
 
     // Fullscreen blurred/dimmed backdrop for ORIGIN_CARD
@@ -877,7 +877,11 @@ class PlayerOverlayView(
 
     private fun populateExpressiveButtons() {
         val isOrigin = cardStyle == PlayerCardStyle.ORIGIN_CARD
-        val playWeight = if (isOrigin) 1.12f else 1.44f
+        val playWeight = when (cardStyle) {
+            PlayerCardStyle.ORIGIN_CARD -> 1.12f
+            PlayerCardStyle.MD3E_CARD -> 1.32f
+            else -> 1.44f
+        }
         buttonGroup.iconOnlyMode = isOrigin
         prevBtn = buttonGroup.addExpressiveButton(
             baseWeight = 1.0f,
@@ -939,6 +943,7 @@ class PlayerOverlayView(
         when (cardStyle) {
             PlayerCardStyle.COMPACT -> buildCompactCard()
             PlayerCardStyle.ORIGIN_CARD -> buildOriginCard()
+            PlayerCardStyle.MD3E_CARD -> buildMd3eCard()
             PlayerCardStyle.ARTWORK_GLASS -> buildArtworkGlassCard()
             PlayerCardStyle.VINYL -> buildVinylCard()
             PlayerCardStyle.MINI_PILL -> buildMiniPillCard()
@@ -1249,6 +1254,172 @@ class PlayerOverlayView(
             cardContainer.addView(
                 seekBar,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(28f).roundToInt())
+            )
+            cardContainer.addView(
+                buildTimeRow(),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                controlsRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+        }
+    }
+
+    private fun buildMd3eCard() {
+        val gear = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = settingsBtnBg
+            setImageResource(R.drawable.ic_md3_settings)
+            contentDescription = context.getString(R.string.cd_open_settings)
+            setOnClickListener { openOriginPlayerSettings() }
+        }
+        settingsBtn = gear
+
+        val topBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topBar.addView(audioOutputBtn)
+        topBar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(gear)
+
+        val switchBox = FrameLayout(context).apply {
+            isClickable = true
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = context.getString(R.string.cd_switch_player)
+            setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90L).start()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(140L)
+                            .setInterpolator(DecelerateInterpolator()).start()
+                    }
+                }
+                false
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (MediaHubService.sessions.value.size > 1) {
+                    MediaHubService.cycleSession()
+                } else {
+                    openActivePlayerApp()
+                }
+            }
+        }
+        val iconClip = FrameLayout(context).apply {
+            background = playerSwitchBg
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+        }
+        val switchIv = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.ic_md3_music_note)
+        }
+        iconClip.addView(switchIv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val switchBadge = TextView(context).apply {
+            maxLines = 1
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = playerSwitchBadgeBg
+            visibility = View.GONE
+        }
+        switchBox.addView(iconClip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        switchBox.addView(
+            switchBadge,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+            }
+        )
+        playerSwitchContainer = switchBox
+        playerSwitchIconClip = iconClip
+        playerSwitchIcon = switchIv
+        playerSwitchBadge = switchBadge
+
+        populateExpressiveButtons()
+        val controlsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        originControlsRow = controlsRow
+        controlsRow.addView(switchBox)
+        controlsRow.addView(
+            buttonGroup,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        if (isLandscape) {
+            cardContainer.orientation = LinearLayout.HORIZONTAL
+            cardContainer.gravity = Gravity.CENTER_VERTICAL
+
+            cardContainer.addView(artContainer)
+
+            val rightCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+            }
+            rightCol.addView(
+                topBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+            rightCol.addView(
+                titleView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(
+                artistView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(
+                seekBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22f).roundToInt())
+            )
+            rightCol.addView(
+                buildTimeRow(),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightCol.addView(
+                controlsRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(rightCol)
+        } else {
+            cardContainer.orientation = LinearLayout.VERTICAL
+            cardContainer.addView(
+                topBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                artContainer,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+            )
+            cardContainer.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+            cardContainer.addView(
+                titleView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                artistView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            cardContainer.addView(
+                seekBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24f).roundToInt())
             )
             cardContainer.addView(
                 buildTimeRow(),
@@ -1617,6 +1788,7 @@ class PlayerOverlayView(
             ColorUtils.setAlphaComponent(palette.richSurfaceArgb, 255)
         } else {
             val surfaceAlpha = when {
+                isFullscreenMode -> 228
                 hasInCardBackdrop -> 0
                 liveBlurActive -> 196
                 else -> 234
@@ -1915,6 +2087,7 @@ class PlayerOverlayView(
         when (cardStyle) {
             PlayerCardStyle.MINI_PILL -> applyMiniPillMetrics(scale)
             PlayerCardStyle.ORIGIN_CARD -> applyOriginCardMetrics(scale)
+            PlayerCardStyle.MD3E_CARD -> applyMd3eCardMetrics(scale)
             PlayerCardStyle.VINYL -> applyVinylMetrics(scale)
             PlayerCardStyle.ARTWORK_GLASS -> applyArtworkGlassMetrics(scale)
             PlayerCardStyle.COMPACT -> applyCompactMetrics(scale)
@@ -2089,6 +2262,80 @@ class PlayerOverlayView(
             dp((if (isLandscape) 8f else 12f) * scale).roundToInt()
         playerSwitchContainer?.layoutParams = LinearLayout.LayoutParams(switchSize, switchSize).apply {
             marginEnd = dp((if (isLandscape) 6f else 10f) * scale).roundToInt()
+            topMargin = 0
+        }
+        playerSwitchIconClip?.invalidateOutline()
+        playerSwitchBadge?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f * scale)
+        playerSwitchBadge?.setPadding(dp(4f).roundToInt(), dp(1f).roundToInt(), dp(4f).roundToInt(), dp(1f).roundToInt())
+
+        applyStandardButtonMetrics(
+            scale = scale,
+            btnHeightDp = desiredBtnDp,
+            topMarginDp = 0f,
+            maxSquareHeightPx = unitBtnW,
+            btnGapDp = btnGapDp
+        )
+    }
+
+    private fun applyMd3eCardMetrics(scale: Float) {
+        val pad = dp((if (isLandscape) 14f else 16f) * scale).roundToInt()
+        cardContainer.setPadding(pad, pad, pad, pad)
+
+        val topBtnDp = if (isLandscape) 32f else 36f
+        applySmallActionBtnSize(audioOutputBtn, topBtnDp, 7.5f, scale)
+        settingsBtn?.let { applySmallActionBtnSize(it, topBtnDp, 7.5f, scale) }
+
+        val cardW = layoutSpec.cardRect.width()
+        val cardH = layoutSpec.cardRect.height()
+        val innerW = (cardW - pad * 2f).coerceAtLeast(dp(160f))
+        val innerH = (cardH - pad * 2f).coerceAtLeast(dp(160f))
+
+        val artSize = if (isLandscape) {
+            min(innerH, innerW * 0.44f).roundToInt().coerceAtLeast(dp(110f).roundToInt())
+        } else {
+            val reserved = dp(208f * scale)
+            min(innerW, (innerH - reserved).coerceAtLeast(dp(120f))).roundToInt()
+        }
+
+        artContainer.layoutParams = LinearLayout.LayoutParams(artSize, artSize).apply {
+            if (isLandscape) {
+                marginEnd = dp(14f * scale).roundToInt()
+            } else {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12f * scale).roundToInt()
+            }
+        }
+        val artIconPad = (artSize * 0.28f).roundToInt()
+        artPlaceholderIcon.setPadding(artIconPad, artIconPad, artIconPad, artIconPad)
+        applyArtRoundedOutline(dp(22f * scale))
+
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (isLandscape) 16.5f else 18f) * scale)
+        (titleView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10f * scale).roundToInt()
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (isLandscape) 13f else 14f) * scale)
+        (artistView.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(2f * scale).roundToInt()
+
+        (seekBar.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(34f * scale).roundToInt().coerceAtLeast(dp(28f).roundToInt())
+            topMargin = dp(3f * scale).roundToInt()
+        }
+        posTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+        durTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * scale)
+
+        val btnGapDp = if (isLandscape) 5.5f else 6.5f
+        val btnGap = dp(btnGapDp * scale).roundToInt()
+        val controlsAvailW = if (isLandscape) {
+            (innerW - artSize - dp(14f * scale)).coerceAtLeast(dp(160f))
+        } else {
+            innerW
+        }
+        val unitBtnW = ((controlsAvailW - btnGap * 4f) / 5.32f).roundToInt()
+        val desiredBtnDp = if (isLandscape) 40f else 44f
+        val btnH = min(dp(desiredBtnDp * scale).roundToInt(), unitBtnW)
+            .coerceAtLeast(dp(26f).roundToInt())
+
+        (originControlsRow?.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10f * scale).roundToInt()
+        playerSwitchContainer?.layoutParams = LinearLayout.LayoutParams(btnH, btnH).apply {
+            marginEnd = btnGap
             topMargin = 0
         }
         playerSwitchIconClip?.invalidateOutline()

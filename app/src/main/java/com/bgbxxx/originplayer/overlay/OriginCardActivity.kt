@@ -196,7 +196,7 @@ class OriginCardActivity : ComponentActivity() {
 
         val overlay = PlayerOverlayView(
             context = this,
-            cardStyle = PlayerCardStyle.ORIGIN_CARD,
+            cardStyle = payload.layoutSpec.cardStyle,
             edgeSide = payload.edgeSide,
             isLandscape = payload.isLandscape,
             layoutSpec = payload.layoutSpec,

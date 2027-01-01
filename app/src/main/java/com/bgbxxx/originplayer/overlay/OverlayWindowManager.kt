@@ -890,7 +890,7 @@ class OverlayWindowManager(
 
         val edgeSide = lastSettings.edgeSide
         val cardStyle = lastSettings.cardStyle
-        val isFullscreen = (cardStyle == PlayerCardStyle.ORIGIN_CARD)
+        val isFullscreen = cardStyle.isFullscreenBackdrop
         val winCtx = contextForWindowType(windowType)
 
         val m = computeScreenMetrics()
@@ -1093,7 +1093,7 @@ class OverlayWindowManager(
 
     private fun updatePlayerWindowDrag(offsetOutwardPx: Float, windowAlpha: Float) {
         val win = playerDialog?.window ?: return
-        val newX = if (playerCardStyle == PlayerCardStyle.ORIGIN_CARD) {
+        val newX = if (playerCardStyle.isFullscreenBackdrop) {
             0
         } else {
             val clampedOutward = offsetOutwardPx.roundToInt().coerceAtLeast(0)
@@ -1202,7 +1202,7 @@ class OverlayWindowManager(
                         originCardActivityActive = true
                         // Ownership of screenshotBackdrop transferred cleanly to OriginCardActivity
                         activeScreenshotBackdrop = null
-                        playerCardStyle = PlayerCardStyle.ORIGIN_CARD
+                        playerCardStyle = spec.cardStyle
                         playerEdgeSide = edgeSide
                         clearError()
                     }

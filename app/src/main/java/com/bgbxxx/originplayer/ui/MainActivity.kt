@@ -3,6 +3,7 @@ package com.bgbxxx.originplayer.ui
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
@@ -111,6 +112,7 @@ import com.bgbxxx.originplayer.updater.ReleaseInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.Collator
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -545,7 +547,7 @@ private fun OriginPlayerSettingsScreen(prefs: PlayerPrefs) {
 private data class AppFilterEntry(
     val packageName: String,
     val label: String,
-    val isDetectedMedia: Boolean
+    val isSystem: Boolean
 )
 
 private fun loadFilterableApps(
@@ -555,42 +557,46 @@ private fun loadFilterableApps(
 ): List<AppFilterEntry> {
     val pm = context.packageManager
     val selfPkg = context.packageName
-    val mediaBrowserPkgs = runCatching {
-        pm.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)
-            .mapNotNull { it.serviceInfo?.packageName }
-            .toSet()
-    }.getOrDefault(emptySet())
-
-    val detectedMedia = (seenPackages + mediaBrowserPkgs) - selfPkg
     val allPackages = LinkedHashSet<String>()
     allPackages.addAll(selectedPackages)
-    allPackages.addAll(detectedMedia)
+    allPackages.addAll(seenPackages)
 
+    runCatching {
+        pm.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)
+            .mapNotNull { it.serviceInfo?.packageName }
+            .forEach { allPackages.add(it) }
+    }
     runCatching {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         pm.queryIntentActivities(launcherIntent, 0)
             .mapNotNull { it.activityInfo?.packageName }
             .forEach { allPackages.add(it) }
     }
+    runCatching {
+        pm.getInstalledApplications(0)
+            .mapNotNull { it.packageName }
+            .forEach { allPackages.add(it) }
+    }
     allPackages.remove(selfPkg)
 
+    val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
     return allPackages
         .map { pkg ->
-            val label = runCatching {
-                val info = pm.getApplicationInfo(pkg, 0)
-                pm.getApplicationLabel(info).toString().ifBlank { pkg }
-            }.getOrDefault(pkg)
+            val info = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+            val label = info?.let {
+                runCatching { pm.getApplicationLabel(it).toString().ifBlank { pkg } }.getOrDefault(pkg)
+            } ?: pkg
+            val isSystem = info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             AppFilterEntry(
                 packageName = pkg,
                 label = label,
-                isDetectedMedia = pkg in detectedMedia
+                isSystem = isSystem
             )
         }
-        .sortedWith(
-            compareByDescending<AppFilterEntry> { it.packageName in selectedPackages }
-                .thenByDescending { it.isDetectedMedia }
-                .thenBy { it.label.lowercase() }
-        )
+        .sortedWith { a, b ->
+            val cmp = collator.compare(a.label, b.label)
+            if (cmp != 0) cmp else a.packageName.compareTo(b.packageName)
+        }
 }
 
 @Composable
@@ -701,6 +707,7 @@ private fun MediaAppPickerDialog(
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var showSystemApps by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<AppFilterEntry>?>(null) }
 
     LaunchedEffect(seenPackages) {
@@ -709,12 +716,12 @@ private fun MediaAppPickerDialog(
         }
     }
 
-    val filtered = remember(apps, query) {
+    val filtered = remember(apps, query, showSystemApps) {
         val list = apps ?: return@remember emptyList()
         val q = query.trim().lowercase()
-        if (q.isEmpty()) list
-        else list.filter {
-            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        list.filter { entry ->
+            (showSystemApps || !entry.isSystem) &&
+                (q.isEmpty() || entry.label.lowercase().contains(q) || entry.packageName.lowercase().contains(q))
         }
     }
 
@@ -762,6 +769,30 @@ private fun MediaAppPickerDialog(
                         }
                     } else null
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showSystemApps = !showSystemApps }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.app_filter_show_system),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = showSystemApps,
+                        onCheckedChange = { showSystemApps = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = onAccent,
+                            checkedTrackColor = accent
+                        )
+                    )
+                }
 
                 val loadedApps = apps
                 if (loadedApps == null) {
@@ -814,28 +845,13 @@ private fun MediaAppPickerDialog(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = entry.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (entry.isDetectedMedia) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = stringResource(R.string.app_filter_media_badge),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = onAccent,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(accent)
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = entry.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Text(
                                         text = entry.packageName,
                                         style = MaterialTheme.typography.bodySmall,
@@ -1445,6 +1461,7 @@ private fun LayoutSettingsCard(
                     val styles = listOf(
                         PlayerCardStyle.COMPACT to stringResource(R.string.style_compact),
                         PlayerCardStyle.ORIGIN_CARD to stringResource(R.string.style_origin_card),
+                        PlayerCardStyle.MD3E_CARD to stringResource(R.string.style_md3e_card),
                         PlayerCardStyle.ARTWORK_GLASS to stringResource(R.string.style_artwork_glass),
                         PlayerCardStyle.VINYL to stringResource(R.string.style_vinyl),
                         PlayerCardStyle.MINI_PILL to stringResource(R.string.style_mini_pill)
@@ -1552,7 +1569,11 @@ private fun LayoutSettingsCard(
             }
 
             Column {
-                val defaultVertPct = if (settings.cardStyle == PlayerCardStyle.ORIGIN_CARD) 50 else 0
+                val defaultVertPct = when (settings.cardStyle) {
+                    PlayerCardStyle.ORIGIN_CARD -> 42
+                    PlayerCardStyle.MD3E_CARD -> 50
+                    else -> 0
+                }
                 val displayVertPct = if (settings.playerVerticalPositionPct in 0..100) {
                     settings.playerVerticalPositionPct
                 } else {

@@ -67,6 +67,7 @@
     <string name="card_style_label">Стиль карточки</string>
     <string name="style_compact">Компактный</string>
     <string name="style_origin_card">Origin Card</string>
+    <string name="style_md3e_card">MD3E Карточка</string>
     <string name="style_artwork_glass">Обложка на фоне</string>
     <string name="style_vinyl">Пластинка</string>
     <string name="style_mini_pill">Мини-пилюля</string>
@@ -92,7 +93,7 @@
     <string name="app_filter_dialog_block_title">Игнорировать приложения</string>
     <string name="app_filter_search_hint">Поиск приложений…</string>
     <string name="app_filter_no_matches">Ничего не найдено</string>
-    <string name="app_filter_media_badge">Медиа</string>
+    <string name="app_filter_show_system">Показывать системные приложения</string>
     <string name="app_filter_done_btn">Готово</string>
 
     <!-- Layout & gesture settings -->
