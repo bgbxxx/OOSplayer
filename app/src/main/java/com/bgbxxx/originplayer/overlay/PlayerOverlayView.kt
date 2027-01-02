@@ -389,6 +389,26 @@ class PlayerOverlayView(
             cardShell.scaleY = 1f
             cardShell.translationX = initialTravel * outwardSign
             addView(cardShell, cardLp)
+            addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                val vw = right - left
+                val vh = bottom - top
+                if (vw <= 0 || vh <= 0) return@addOnLayoutChangeListener
+                val lp = cardShell.layoutParams as? LayoutParams ?: return@addOnLayoutChangeListener
+                val marginPx = dp(8f).roundToInt()
+                val maxW = (vw - marginPx * 2).coerceAtLeast(1)
+                val maxH = (vh - marginPx * 2).coerceAtLeast(1)
+                val targetW = lp.width.coerceIn(1, maxW)
+                val targetH = lp.height.coerceIn(1, maxH)
+                val targetLeft = lp.leftMargin.coerceIn(marginPx, (vw - targetW - marginPx).coerceAtLeast(0))
+                val targetTop = lp.topMargin.coerceIn(marginPx, (vh - targetH - marginPx).coerceAtLeast(0))
+                if (lp.width != targetW || lp.height != targetH || lp.leftMargin != targetLeft || lp.topMargin != targetTop) {
+                    lp.width = targetW
+                    lp.height = targetH
+                    lp.leftMargin = targetLeft
+                    lp.topMargin = targetTop
+                    cardShell.layoutParams = lp
+                }
+            }
         } else {
             cardShell.background = null
             addView(
@@ -662,12 +682,16 @@ class PlayerOverlayView(
                 if (enterPreDrawListener === this) {
                     enterPreDrawListener = null
                 }
+                removeCallbacks(startEnterRunnable)
                 postOnAnimation(startEnterRunnable)
                 return true
             }
         }
         enterPreDrawListener = listener
         viewTreeObserver.addOnPreDrawListener(listener)
+        // Safety fallback: if WMS skips pre-draw for an offscreen floating window in landscape, still slide it in
+        postDelayed(startEnterRunnable, 50L)
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {

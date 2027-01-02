@@ -136,11 +136,13 @@ class OriginCardActivity : ComponentActivity() {
     private var lastAppliedBlurPx: Int = -1
     private var lastBlurFraction: Float = 0f
     private var lastBlurUpdateMs: Long = 0L
+    private var lastConfigOrientation: Int = Configuration.ORIENTATION_UNDEFINED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerZeroTransitions()
 
+        lastConfigOrientation = resources.configuration.orientation
         volumeControlStream = AudioManager.STREAM_MUSIC
         configureWindow()
 
@@ -303,7 +305,13 @@ class OriginCardActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        finishWithoutAnimation()
+        if (lastConfigOrientation != Configuration.ORIENTATION_UNDEFINED &&
+            newConfig.orientation != lastConfigOrientation
+        ) {
+            finishWithoutAnimation()
+        } else {
+            lastConfigOrientation = newConfig.orientation
+        }
     }
 
     override fun onUserLeaveHint() {

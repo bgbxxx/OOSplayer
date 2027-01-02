@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
@@ -23,9 +24,11 @@ import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -408,30 +411,97 @@ class OverlayWindowManager(
             if (width != height) width > height else fallback
     }
 
+    private fun queryDisplayOrientation(): Pair<Boolean, Int>? {
+        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return null
+        val display = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
+        val rotation = display.rotation
+        val mode = display.mode
+        val naturalLandscape = mode.physicalWidth > mode.physicalHeight
+        val rotated90 = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        val expectedLandscape = if (rotated90) !naturalLandscape else naturalLandscape
+        return expectedLandscape to rotation
+    }
+
+    private fun metricsFromWindowManager(wm: WindowManager?, useMax: Boolean = false): ScreenMetrics? {
+        val metricsResult = runCatching {
+            if (useMax) wm?.maximumWindowMetrics else wm?.currentWindowMetrics
+        }.getOrNull() ?: return null
+        val w = metricsResult.bounds.width()
+        val h = metricsResult.bounds.height()
+        if (w <= 0 || h <= 0) return null
+        val insets = metricsResult.windowInsets.getInsets(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+        )
+        return ScreenMetrics(
+            width = w,
+            height = h,
+            topInset = insets.top,
+            bottomInset = insets.bottom,
+            leftInset = insets.left,
+            rightInset = insets.right
+        )
+    }
+
     private fun computeScreenMetrics(): ScreenMetrics {
-        val metricsResult = runCatching { appOverlayWm.currentWindowMetrics }.getOrNull()
-        return if (metricsResult != null) {
-            val insets = metricsResult.windowInsets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-            )
-            ScreenMetrics(
-                width = metricsResult.bounds.width(),
-                height = metricsResult.bounds.height(),
-                topInset = insets.top,
-                bottomInset = insets.bottom,
-                leftInset = insets.left,
-                rightInset = insets.right
-            )
-        } else {
-            ScreenMetrics(
-                width = appOverlayWindowContext.resources.displayMetrics.widthPixels,
-                height = appOverlayWindowContext.resources.displayMetrics.heightPixels,
-                topInset = 0,
-                bottomInset = 0,
-                leftInset = 0,
-                rightInset = 0
-            )
+        val displayInfo = runCatching { queryDisplayOrientation() }.getOrNull()
+        val expectedLandscape = displayInfo?.first
+        val rotation = displayInfo?.second ?: Surface.ROTATION_0
+
+        val candidates = listOfNotNull(
+            metricsFromWindowManager(appOverlayWm, useMax = false),
+            metricsFromWindowManager(a11yWm, useMax = false),
+            metricsFromWindowManager(appOverlayWm, useMax = true),
+            metricsFromWindowManager(a11yWm, useMax = true)
+        )
+
+        if (expectedLandscape != null) {
+            candidates.firstOrNull { m ->
+                m.width != m.height && (m.width > m.height) == expectedLandscape
+            }?.let { return it }
         }
+
+        val base = candidates.firstOrNull() ?: ScreenMetrics(
+            width = appOverlayWindowContext.resources.displayMetrics.widthPixels,
+            height = appOverlayWindowContext.resources.displayMetrics.heightPixels,
+            topInset = 0,
+            bottomInset = 0,
+            leftInset = 0,
+            rightInset = 0
+        )
+
+        if (expectedLandscape != null && base.width != base.height && (base.width > base.height) != expectedLandscape) {
+            // OEM ROMs (e.g. OriginOS) can return stale portrait WindowMetrics on cached overlay contexts while rotated
+            val swappedW = base.height
+            val swappedH = base.width
+            val cutoutInset = maxOf(base.topInset, base.leftInset, base.rightInset)
+            return when (rotation) {
+                Surface.ROTATION_90 -> ScreenMetrics(
+                    width = swappedW,
+                    height = swappedH,
+                    topInset = 0,
+                    bottomInset = 0,
+                    leftInset = cutoutInset,
+                    rightInset = 0
+                )
+                Surface.ROTATION_270 -> ScreenMetrics(
+                    width = swappedW,
+                    height = swappedH,
+                    topInset = 0,
+                    bottomInset = 0,
+                    leftInset = 0,
+                    rightInset = cutoutInset
+                )
+                else -> ScreenMetrics(
+                    width = swappedW,
+                    height = swappedH,
+                    topInset = base.topInset,
+                    bottomInset = base.bottomInset,
+                    leftInset = 0,
+                    rightInset = 0
+                )
+            }
+        }
+        return base
     }
 
     private fun applyAllOverlays(skipOverlayBind: Boolean = false, forceTriggerRefresh: Boolean = false) {
