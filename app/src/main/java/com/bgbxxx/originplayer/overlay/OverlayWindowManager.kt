@@ -97,13 +97,22 @@ class OverlayWindowManager(
 
     private var screenInteractive: Boolean = queryScreenInteractive()
     private var keyguardLocked: Boolean = queryKeyguardLocked()
+    private var userPresentGraceUntilMs: Long = 0L
+    private val unlockRecheckRunnable = Runnable {
+        if (stopped) return@Runnable
+        screenInteractive = queryScreenInteractive()
+        applyAllOverlays(forceTriggerRefresh = true)
+    }
     private var screenReceiverRegistered: Boolean = false
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (stopped) return
-            when (intent?.action) {
+            val action = intent?.action ?: return
+            when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    userPresentGraceUntilMs = 0L
+                    cancelUnlockRechecks()
                     keyguardLocked = queryKeyguardLocked()
                     // Close immediately on SCREEN_OFF (keyguard lock flag can lag slightly behind broadcast)
                     if (lastSettings.blockOnLockscreen && isAnyPlayerShown()) {
@@ -113,18 +122,31 @@ class OverlayWindowManager(
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
                     keyguardLocked = queryKeyguardLocked()
+                    scheduleUnlockRechecks()
                 }
                 Intent.ACTION_USER_PRESENT -> {
-                    screenInteractive = queryScreenInteractive()
+                    screenInteractive = true
                     keyguardLocked = false
+                    userPresentGraceUntilMs = SystemClock.uptimeMillis() + USER_PRESENT_GRACE_MS
+                    scheduleUnlockRechecks()
                 }
                 else -> return
             }
             if (lastSettings.blockOnLockscreen && keyguardLocked && isAnyPlayerShown()) {
                 dismissPlayerOverlay(reapply = false)
             }
-            applyAllOverlays()
+            applyAllOverlays(forceTriggerRefresh = (action == Intent.ACTION_USER_PRESENT))
         }
+    }
+
+    private fun scheduleUnlockRechecks() {
+        mainHandler.removeCallbacks(unlockRecheckRunnable)
+        mainHandler.postDelayed(unlockRecheckRunnable, UNLOCK_RECHECK_EARLY_MS)
+        mainHandler.postDelayed(unlockRecheckRunnable, UNLOCK_RECHECK_LATE_MS)
+    }
+
+    private fun cancelUnlockRechecks() {
+        mainHandler.removeCallbacks(unlockRecheckRunnable)
     }
 
     private var currentOutputType: AudioOutputType = AudioOutputHelper.resolveCurrentOutputType(appContext)
@@ -304,6 +326,7 @@ class OverlayWindowManager(
             appOverlayWm.removeCrossWindowBlurEnabledListener(blurEnabledListener)
         }
         scope.cancel()
+        cancelUnlockRechecks()
         EdgeAccessibilityService.setOverlayActive(false)
         dismissPlayerOverlay(reapply = false)
         removeSizePreview(immediate = true)
@@ -411,10 +434,10 @@ class OverlayWindowManager(
         }
     }
 
-    private fun applyAllOverlays(skipOverlayBind: Boolean = false) {
+    private fun applyAllOverlays(skipOverlayBind: Boolean = false, forceTriggerRefresh: Boolean = false) {
         if (stopped) return
         val now = SystemClock.uptimeMillis()
-        keyguardLocked = queryKeyguardLocked()
+        keyguardLocked = if (now < userPresentGraceUntilMs) false else queryKeyguardLocked()
         val m = computeScreenMetrics()
         val effectiveLandscape = m.effectiveLandscape(lastLandscape)
         val (session, sessionIndex, sessionCount) = activeSessionInfo()
@@ -444,7 +467,7 @@ class OverlayWindowManager(
         val gestureHighlight = lastPreview.gestureZonePinned ||
             lastPreview.gestureZonePulseUntilMs > now
         if (!playerOpen && ((!paused && !blockedByKeyboard && !blockedByLockscreen && allowedInOrientation && allowedByMediaState) || gestureHighlight)) {
-            ensureEdgeTriggerAttached(m, gestureHighlight, isPlaying = anyPlaying)
+            ensureEdgeTriggerAttached(m, gestureHighlight, isPlaying = anyPlaying, forceRefresh = forceTriggerRefresh)
         } else {
             removeEdgeTrigger()
         }
@@ -539,7 +562,8 @@ class OverlayWindowManager(
     private fun ensureEdgeTriggerAttached(
         metrics: ScreenMetrics,
         highlightPreview: Boolean,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        forceRefresh: Boolean = false
     ) {
         val windowType = resolveOverlayWindowType()
         if (windowType == null) {
@@ -559,8 +583,9 @@ class OverlayWindowManager(
             .coerceIn(minBottomOffsetPx, maxBottomOffsetPx)
         val edgeSide = lastSettings.edgeSide
 
-        if (edgeTriggerView != null && lastTriggerWindowType != windowType) {
-            removeEdgeTrigger()
+        val staleView = edgeTriggerView
+        if (staleView != null && (staleView.isDetachedAfterAttach() || lastTriggerWindowType != windowType)) {
+            removeEdgeTrigger(immediate = true)
         }
 
         val wm = wmForWindowType(windowType)
@@ -614,7 +639,7 @@ class OverlayWindowManager(
                 heightPx != lastTriggerHeightPx ||
                 bottomOffsetPx != lastTriggerBottomOffsetPx ||
                 edgeSide != lastTriggerEdgeSide
-            if (geometryChanged) {
+            if (geometryChanged || forceRefresh) {
                 val lp = buildEdgeTriggerLayoutParams(
                     widthPx,
                     heightPx,
@@ -625,7 +650,7 @@ class OverlayWindowManager(
                 )
                 runCatching {
                     wm.updateViewLayout(existing, lp)
-                    existing.refreshSystemGestureExclusion()
+                    existing.onScreenUnlocked()
                     lastTriggerWidthPx = widthPx
                     lastTriggerHeightPx = heightPx
                     lastTriggerBottomOffsetPx = bottomOffsetPx
@@ -1419,6 +1444,9 @@ class OverlayWindowManager(
         private const val DIALOG_BLUR_STEP_PX = 3
         private const val DIALOG_BLUR_MIN_INTERVAL_MS = 16L
         private const val SCREENSHOT_TIMEOUT_MS = 280L
+        private const val USER_PRESENT_GRACE_MS = 1200L
+        private const val UNLOCK_RECHECK_EARLY_MS = 350L
+        private const val UNLOCK_RECHECK_LATE_MS = 1300L
         private const val ORIGIN_CARD_FALLBACK_MS = 450L
         private const val ORIGIN_CARD_GRACE_MS = 350L
         private const val PASS_THROUGH_SYNC_DELAY_MS = 32L

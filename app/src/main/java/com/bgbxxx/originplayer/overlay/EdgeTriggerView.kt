@@ -80,6 +80,7 @@ class EdgeTriggerView(
     private var isPlaying: Boolean = false
     private var screenInteractive: Boolean = true
     private var windowVisible: Boolean = true
+    private var everAttachedToWindow: Boolean = false
 
     private var phaseRad: Float = 0f
     private var ampFactor: Float = 0f
@@ -191,6 +192,15 @@ class EdgeTriggerView(
         }
     }
 
+    fun isDetachedAfterAttach(): Boolean = everAttachedToWindow && !isAttachedToWindow
+
+    fun onScreenUnlocked() {
+        if (!isAttachedToWindow) return
+        refreshSystemGestureExclusion()
+        updateWaveAnimation()
+        invalidate()
+    }
+
     fun refreshSystemGestureExclusion() {
         if (!isAttachedToWindow) return
         applySystemGestureExclusion()
@@ -256,9 +266,11 @@ class EdgeTriggerView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        everAttachedToWindow = true
         removeCallbacks(attachExclusionSync)
         post(attachExclusionSync)
         updateWaveAnimation()
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
@@ -275,6 +287,7 @@ class EdgeTriggerView(
         windowVisible = (visibility == View.VISIBLE)
         if (windowVisible) {
             refreshSystemGestureExclusion()
+            invalidate()
         }
         updateWaveAnimation()
     }
