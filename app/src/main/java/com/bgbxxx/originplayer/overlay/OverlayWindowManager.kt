@@ -485,6 +485,19 @@ class OverlayWindowManager(
         return null
     }
 
+    private fun resolveTriggerWindowType(): Int? {
+        // Prefer TYPE_ACCESSIBILITY_OVERLAY for the always-on edge strip and preview so Android
+        // does not keep a permanent "displaying over other apps" system notification in the shade.
+        if (canUseA11yOverlay) {
+            return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        val canDraw = Settings.canDrawOverlays(appContext)
+        if (!keyguardLocked && canDraw) {
+            return WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+        return null
+    }
+
     private fun registerAudioCallback() {
         if (audioCallbackRegistered) return
         currentOutputType = AudioOutputHelper.resolveCurrentOutputType(appContext)
@@ -772,7 +785,7 @@ class OverlayWindowManager(
         isPlaying: Boolean,
         forceRefresh: Boolean = false
     ) {
-        val windowType = resolveOverlayWindowType()
+        val windowType = resolveTriggerWindowType()
         if (windowType == null) {
             removeEdgeTrigger()
             return
@@ -982,7 +995,7 @@ class OverlayWindowManager(
         effectiveLandscape: Boolean,
         palette: com.bgbxxx.originplayer.theme.PlayerPalette
     ) {
-        val windowType = resolveOverlayWindowType()
+        val windowType = resolveTriggerWindowType()
         if (windowType == null) {
             removeSizePreview()
             return
