@@ -85,6 +85,14 @@ object OverlayHostCoordinator {
         }
     }
 
+    fun onWindowActivitySignal() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            activeManager?.onWindowActivitySignal()
+        } else {
+            mainHandler.post { activeManager?.onWindowActivitySignal() }
+        }
+    }
+
     fun reconcile(context: Context? = null) {
         runOnMain {
             // Never overwrite _isLandscape from non-UI contexts like TileService; activeManager reads real display bounds

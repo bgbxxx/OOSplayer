@@ -60,6 +60,7 @@ class EdgeAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 scheduleKeyboardRefresh()
+                OverlayHostCoordinator.onWindowActivitySignal()
             }
         }
     }
@@ -280,6 +281,11 @@ class EdgeAccessibilityService : AccessibilityService() {
                 svc.mainHandler.removeCallbacks(svc.delayedImeRefresh)
                 svc.mainHandler.postDelayed(svc.delayedImeRefresh, IME_ANIMATION_RECHECK_MS)
             }
+        }
+
+        fun requestKeyboardRefresh() {
+            val svc = instanceRef?.get() ?: return
+            svc.mainHandler.post { svc.scheduleKeyboardRefresh() }
         }
 
         fun isHomeScreenActiveNow(): Boolean {

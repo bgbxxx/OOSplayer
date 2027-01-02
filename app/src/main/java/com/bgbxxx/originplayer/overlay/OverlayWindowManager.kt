@@ -29,6 +29,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -78,6 +79,8 @@ class OverlayWindowManager(
         a11yWindowContext?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val displayManager =
+        appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -100,12 +103,83 @@ class OverlayWindowManager(
 
     private var screenInteractive: Boolean = queryScreenInteractive()
     private var keyguardLocked: Boolean = queryKeyguardLocked()
+    private var awaitingUnlock: Boolean = keyguardLocked || !screenInteractive
     private var userPresentGraceUntilMs: Long = 0L
-    private val unlockRecheckRunnable = Runnable {
+    private var unlockRechecksPending: Boolean = false
+    private var unlockRecheckStep: Int = 0
+    private var displayListenerRegistered: Boolean = false
+    private var lastDisplayState: Int = Display.STATE_UNKNOWN
+
+    private val unlockPostConfirmRunnable = Runnable {
         if (stopped) return@Runnable
         screenInteractive = queryScreenInteractive()
-        applyAllOverlays(forceTriggerRefresh = true)
+        if (screenInteractive && !queryKeyguardLocked()) {
+            applyAllOverlays(forceTriggerRefresh = true)
+        }
     }
+
+    private val unlockRecheckRunnable = object : Runnable {
+        override fun run() {
+            if (stopped) {
+                unlockRechecksPending = false
+                return
+            }
+            val nowInteractive = queryScreenInteractive()
+            screenInteractive = nowInteractive
+            if (!nowInteractive) {
+                cancelUnlockRechecks()
+                return
+            }
+            val nowLocked = queryKeyguardLocked()
+            if (!nowLocked) {
+                handleUnlockedNow()
+                return
+            }
+            keyguardLocked = true
+            val nextStep = unlockRecheckStep + 1
+            if (nextStep < UNLOCK_RECHECK_DELAYS_MS.size) {
+                unlockRecheckStep = nextStep
+                mainHandler.postDelayed(this, UNLOCK_RECHECK_DELAYS_MS[nextStep])
+            } else {
+                unlockRechecksPending = false
+            }
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (stopped || displayId != Display.DEFAULT_DISPLAY) return
+            val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+            val state = display.state
+            if (state == lastDisplayState) return
+            lastDisplayState = state
+            if (state != Display.STATE_ON) {
+                screenInteractive = false
+                awaitingUnlock = true
+                userPresentGraceUntilMs = 0L
+                cancelUnlockRechecks()
+                keyguardLocked = queryKeyguardLocked()
+                if (lastSettings.blockOnLockscreen && isAnyPlayerShown()) {
+                    dismissPlayerOverlay(reapply = false)
+                }
+                applyAllOverlays()
+            } else {
+                screenInteractive = true
+                val nowLocked = queryKeyguardLocked()
+                if (!nowLocked) {
+                    handleUnlockedNow()
+                } else {
+                    awaitingUnlock = true
+                    keyguardLocked = true
+                    applyAllOverlays()
+                    scheduleUnlockRechecks()
+                }
+            }
+        }
+    }
+
     private var screenReceiverRegistered: Boolean = false
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -114,6 +188,7 @@ class OverlayWindowManager(
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    awaitingUnlock = true
                     userPresentGraceUntilMs = 0L
                     cancelUnlockRechecks()
                     keyguardLocked = queryKeyguardLocked()
@@ -121,35 +196,54 @@ class OverlayWindowManager(
                     if (lastSettings.blockOnLockscreen && isAnyPlayerShown()) {
                         dismissPlayerOverlay(reapply = false)
                     }
+                    applyAllOverlays()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
-                    keyguardLocked = queryKeyguardLocked()
-                    scheduleUnlockRechecks()
+                    val nowLocked = queryKeyguardLocked()
+                    if (!nowLocked) {
+                        handleUnlockedNow()
+                    } else {
+                        awaitingUnlock = true
+                        keyguardLocked = true
+                        if (lastSettings.blockOnLockscreen && isAnyPlayerShown()) {
+                            dismissPlayerOverlay(reapply = false)
+                        }
+                        applyAllOverlays()
+                        scheduleUnlockRechecks()
+                    }
                 }
                 Intent.ACTION_USER_PRESENT -> {
-                    screenInteractive = true
-                    keyguardLocked = false
-                    userPresentGraceUntilMs = SystemClock.uptimeMillis() + USER_PRESENT_GRACE_MS
-                    scheduleUnlockRechecks()
+                    handleUnlockedNow()
                 }
-                else -> return
             }
-            if (lastSettings.blockOnLockscreen && keyguardLocked && isAnyPlayerShown()) {
-                dismissPlayerOverlay(reapply = false)
-            }
-            applyAllOverlays(forceTriggerRefresh = (action == Intent.ACTION_USER_PRESENT))
         }
+    }
+
+    private fun handleUnlockedNow() {
+        awaitingUnlock = false
+        screenInteractive = true
+        keyguardLocked = false
+        userPresentGraceUntilMs = SystemClock.uptimeMillis() + USER_PRESENT_GRACE_MS
+        cancelUnlockRechecks()
+        EdgeAccessibilityService.requestKeyboardRefresh()
+        applyAllOverlays(forceTriggerRefresh = true)
+        mainHandler.removeCallbacks(unlockPostConfirmRunnable)
+        mainHandler.postDelayed(unlockPostConfirmRunnable, UNLOCK_RECHECK_EARLY_MS)
     }
 
     private fun scheduleUnlockRechecks() {
         mainHandler.removeCallbacks(unlockRecheckRunnable)
-        mainHandler.postDelayed(unlockRecheckRunnable, UNLOCK_RECHECK_EARLY_MS)
-        mainHandler.postDelayed(unlockRecheckRunnable, UNLOCK_RECHECK_LATE_MS)
+        unlockRecheckStep = 0
+        unlockRechecksPending = true
+        mainHandler.postDelayed(unlockRecheckRunnable, UNLOCK_RECHECK_DELAYS_MS[0])
     }
 
     private fun cancelUnlockRechecks() {
+        unlockRechecksPending = false
+        unlockRecheckStep = 0
         mainHandler.removeCallbacks(unlockRecheckRunnable)
+        mainHandler.removeCallbacks(unlockPostConfirmRunnable)
     }
 
     private var currentOutputType: AudioOutputType = AudioOutputHelper.resolveCurrentOutputType(appContext)
@@ -215,6 +309,16 @@ class OverlayWindowManager(
         stopped = false
         screenInteractive = queryScreenInteractive()
         keyguardLocked = queryKeyguardLocked()
+        awaitingUnlock = keyguardLocked || !screenInteractive
+        lastDisplayState = runCatching {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state
+        }.getOrNull() ?: Display.STATE_UNKNOWN
+        if (!displayListenerRegistered) {
+            runCatching {
+                displayManager?.registerDisplayListener(displayListener, mainHandler)
+                displayListenerRegistered = true
+            }
+        }
         if (!screenReceiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -226,7 +330,7 @@ class OverlayWindowManager(
                     appContext,
                     screenStateReceiver,
                     filter,
-                    ContextCompat.RECEIVER_NOT_EXPORTED
+                    ContextCompat.RECEIVER_EXPORTED
                 )
                 screenReceiverRegistered = true
             }
@@ -298,6 +402,34 @@ class OverlayWindowManager(
     private fun isAnyPlayerShown(): Boolean =
         playerDialog != null || originCardActivityActive || openingOverlayInProgress
 
+    fun onWindowActivitySignal() {
+        if (stopped) return
+        val detached = edgeTriggerView?.isDetachedAfterAttach() == true
+        // Zero-IPC fast path during normal unlocked usage
+        if (!awaitingUnlock && !keyguardLocked && screenInteractive && !detached) return
+        val check = Runnable {
+            if (stopped) return@Runnable
+            val nowInteractive = queryScreenInteractive()
+            val nowLocked = queryKeyguardLocked()
+            screenInteractive = nowInteractive
+            if (nowInteractive && !nowLocked) {
+                handleUnlockedNow()
+            } else if (nowInteractive && awaitingUnlock) {
+                keyguardLocked = nowLocked
+                if (!unlockRechecksPending) {
+                    scheduleUnlockRechecks()
+                }
+            } else if (detached) {
+                applyAllOverlays(forceTriggerRefresh = true)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            check.run()
+        } else {
+            mainHandler.post(check)
+        }
+    }
+
     fun onConfigurationChanged() {
         mainHandler.post {
             if (stopped) return@post
@@ -321,6 +453,11 @@ class OverlayWindowManager(
         wasAnySessionPlaying = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterAudioCallback()
+        if (displayListenerRegistered) {
+            displayListenerRegistered = false
+            runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+        }
+        awaitingUnlock = false
         if (screenReceiverRegistered) {
             screenReceiverRegistered = false
             runCatching { appContext.unregisterReceiver(screenStateReceiver) }
@@ -654,7 +791,12 @@ class OverlayWindowManager(
         val edgeSide = lastSettings.edgeSide
 
         val staleView = edgeTriggerView
-        if (staleView != null && (staleView.isDetachedAfterAttach() || lastTriggerWindowType != windowType)) {
+        if (staleView != null && (
+                staleView.isDetachedAfterAttach() ||
+                lastTriggerWindowType != windowType ||
+                (forceRefresh && staleView.windowVisibility != View.VISIBLE)
+            )
+        ) {
             removeEdgeTrigger(immediate = true)
         }
 
@@ -728,6 +870,8 @@ class OverlayWindowManager(
                     clearError()
                 }.onFailure { err ->
                     recordError("updateEdgeTrigger", err)
+                    removeEdgeTrigger(immediate = true)
+                    mainHandler.post { if (!stopped) applyAllOverlays() }
                 }
             }
         }
@@ -1517,6 +1661,7 @@ class OverlayWindowManager(
         private const val USER_PRESENT_GRACE_MS = 1200L
         private const val UNLOCK_RECHECK_EARLY_MS = 350L
         private const val UNLOCK_RECHECK_LATE_MS = 1300L
+        private val UNLOCK_RECHECK_DELAYS_MS = longArrayOf(220L, 430L, 650L, 1000L)
         private const val ORIGIN_CARD_FALLBACK_MS = 450L
         private const val ORIGIN_CARD_GRACE_MS = 350L
         private const val PASS_THROUGH_SYNC_DELAY_MS = 32L
